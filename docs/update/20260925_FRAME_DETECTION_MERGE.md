@@ -1,7 +1,7 @@
 # `FrameInference` 并入 `FrameDetection`，`DetectorOutput.detections` 改名 `boxes`，`DetBox` 删死字段
 
 > **变更状态**：生效中（2026-09-25）
-> **知识库**：已沉淀 → [ARCHITECTURE_STORAGE_AND_SCHEMA.md](../kb/ARCHITECTURE_STORAGE_AND_SCHEMA.md)、[SERVICE_INFERENCE.md](../kb/SERVICE_INFERENCE.md)、[DESIGN_EXTENDING_DETECTION.md](../kb/DESIGN_EXTENDING_DETECTION.md)（2026-09-30）
+> **知识库**：已沉淀 → [ARCHITECTURE_STORAGE_AND_SCHEMA.md](../kb/ARCHITECTURE_STORAGE_AND_SCHEMA.md)、[SERVICE_INFERENCE.md](../kb/SERVICE_INFERENCE.md)、[DESIGN_EXTENSION_POINTS.md](../kb/DESIGN_EXTENSION_POINTS.md)（2026-09-30）
 
 ## 概述
 
@@ -47,7 +47,7 @@ StageWorker / RemoteInferProxy collector
 | 合并，写回口清空 `cq`（采用） | 句柄生命周期与原 `FrameInference` 一致，留存态与原 `FrameFeature` 一致 |
 
 - `cq` 标 `Any`：domain 不得依赖 services 的 `ClientQueues`。`compare=False` 让往返等值断言不受句柄影响。
-- `DetBox.extra` **保留**：`DEVELOPMENT.md` 与 `infer-workflow` skill 把它定为单框派生量的扩展口，虽然目前只有 Mock 写入、无人读取。
+- `DetBox.extra` 保留为单框派生量的扩展字段。这批变更时只有 Mock 写入，尚无读取方。
 
 ## 变更效果
 

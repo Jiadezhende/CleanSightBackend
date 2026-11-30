@@ -5,7 +5,7 @@
 
 ## 概述
 
-`app/` 与 `mediamtx_gateway/` 的 import 统一成 **包内一律相对（`from .x` / `from .sub.x`）、跨包一律绝对（`from app....`）、相对不上翻**，共改写 76 处。规则写进 [DEVELOPMENT.md §8](../DEVELOPMENT.md)，由 `tests/test_import_hygiene.py` 新增的第三条门禁执行。
+`app/` 与 `mediamtx_gateway/` 的 import 统一成 **包内一律相对（`from .x` / `from .sub.x`）、跨包一律绝对（`from app....`）、相对不上翻**，共改写 76 处。同步更新了当时的开发规范，并在[导入门禁](../../tests/test_import_hygiene.py)里新增检查。
 
 同时修掉一个既有缺陷：**该文件原有的两条 AST 门禁看不见相对导入**，跨包依赖只要写成相对形式就能绕过。已加 `_abs_module()` 统一还原成绝对再判。
 
@@ -26,7 +26,7 @@
 
 ## 方案详情
 
-### 规则（DEVELOPMENT.md §8 正文）
+### 导入规则
 
 ```python
 # app/services/inference/manager.py
@@ -71,4 +71,4 @@ from ..client.manager import client_manager               # ✗ 上翻
 
 ## 遗留
 
-- `docs/update/20260903_PACKAGE_LAYOUT_SPEC.md` 是本规则的上游推导，其中「相对 import 天然合规」的表述已被本次推翻，融合 KB 时以 DEVELOPMENT.md §8 为准。
+- [早期包布局设计](20260903_PACKAGE_LAYOUT_SPEC.md)曾假设相对导入天然合规。本次明确相对导入只限当前包及其子包，实际边界由导入门禁检查。

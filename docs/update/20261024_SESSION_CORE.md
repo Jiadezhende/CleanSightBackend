@@ -1,7 +1,7 @@
 # session 基建落地 + 锁序约定与现有锁盘点
 
 > **变更状态**：生效中（2026-10-24）——session/mq 重构批 1；新包尚无调用方
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_CLIENT_STATE.md](../kb/SERVICE_CLIENT_STATE.md)、[DESIGN_CONCURRENCY_AND_QUEUES.md](../kb/DESIGN_CONCURRENCY_AND_QUEUES.md)（2026-11-29）
 
 ## 概述
 
@@ -60,7 +60,7 @@ SessionService.open(info) → seal(sess) → close(sess)   close 摘表（身份
 
 ### 4. 锁序约定与盘点结论
 
-约定原文见 [DEVELOPMENT.md §9](../DEVELOPMENT.md)。盘点了 `app/` 与 `mediamtx_gateway/` 的全部锁：
+本批盘点了 `app/` 与 `mediamtx_gateway/` 的全部锁。现行分层见[知识库的锁序约定](../kb/DESIGN_CONCURRENCY_AND_QUEUES.md#锁序约定)。
 
 - **无死锁环**：所有嵌套都单向，被嵌套方从不回调持锁方。`mediamtx_gateway/` 没有线程锁。
 - **两个 proxy 的 `_lock` 只能归 L1**：`_lock` 内要取 frame_ring 锁（归还槽位与 reset 必须同锁互斥，见 `infer_proxy.py` 注释）。
@@ -84,7 +84,7 @@ SessionService.open(info) → seal(sess) → close(sess)   close 摘表（身份
 |------|--------|--------|
 | 写门 | CQ 逐方法手写、锁外检查 | channel 统一执行，与状态切换同锁 |
 | 释放 | 同持 6 把锁 | 一把 session 锁内清空全部 channel |
-| 锁序 | 隐式 | DEVELOPMENT.md §9 三层约定 + 锁表 |
+| 锁序 | 隐式 | 区分编排锁、外层锁和叶子锁，并盘点各层现有锁 |
 
 **自测结果**
 

@@ -1,7 +1,7 @@
 # CLEAN 离线规则层：逐帧概率 → 合规判定 → 告警领域模型落 run 级 alarms.jsonl
 
 > **变更状态**：生效中（2026-10-18）；规则阈值为初值，未在标注数据上标定
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [BUSINESS_DETECTION_STANDARDS.md](../kb/BUSINESS_DETECTION_STANDARDS.md)、[SERVICE_INFERENCE.md](../kb/SERVICE_INFERENCE.md)（2026-11-29）
 
 ## 概述
 

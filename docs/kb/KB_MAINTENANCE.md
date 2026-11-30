@@ -1,4 +1,4 @@
-> 更新时间：2026-09-30
+> 更新时间：2026-11-30
 > 依据来源：代码分析
 > 可信级别：以当前仓库代码、配置、测试为准；旧 docs 仅作待核验参考
 
@@ -9,8 +9,8 @@
 
 ## 可信来源顺序
 
-1. 当前代码：`app/`、`mediamtx_gateway/`、`scripts/`。
-2. 当前配置：`config/*.yaml`、`.env.example`、`mediamtx/mediamtx.yml`、启动脚本。
+1. 当前代码：`app/`、`.claude/skills/`、`scripts/`。
+2. 当前配置：`config/*.yaml`（含 `settings.example.yaml` 与 `mediamtx.yml`）、启动脚本。
 3. 当前测试：`tests/`、`integration_tests/`。
 4. 旧 `docs/`：只能作为待核验线索，必须在代码或测试中找到依据后才能写入本知识库。
 
@@ -33,6 +33,7 @@
 - `INDEX.md` 是唯一入口；新增文件后必须更新 `INDEX.md`。
 - 业务结论必须配代码来源路径，不能只写口头理解。
 - 对尚未由代码验证的推测，用“待核验”标注，不写成事实。
+- 引用优先落到同层专题、API 契约或源码、配置、测试。KB 不反向引用根目录的 `README.md`、`DEVELOPMENT.md`、`CLAUDE.md`，也不引用 `docs/update/` 中的具体文件。核实仍然适用的历史结论，写进专题并链接直接证据。
 
 ## 文件分类（按前缀）
 
@@ -78,7 +79,7 @@ grep -h '^> 更新时间：' docs/kb/*.md | sort | uniq -c
 - 共享契约：`app/types/`
 - 推理服务：`app/services/inference/`（`online/` + `offline/` + 共享层）
 - 流服务：`app/services/stream/`
-- 客户端状态：`app/services/client/`
+- run 状态：`app/services/session/`
 - 录制：`app/services/recording/`
 - 告警上报：`app/services/alarm/`
 - 后台 daemons：`app/daemons/health_monitor/`、`app/daemons/cleanup/`
@@ -86,5 +87,4 @@ grep -h '^> 更新时间：' docs/kb/*.md | sort | uniq -c
 - 追溯与媒体：`app/routers/traceback.py`、`app/routers/media.py`、`app/routers/utils/`
 - Lab：`app/routers/lab.py`、`app/services/lab/`
 - 算法：`app/routers/algorithm.py`、`app/services/algorithm/`
-- Gateway：`app/gateway.py`、`mediamtx_gateway/`
-
+- Gateway：`app/gateway.py`、`app/daemons/mediamtx/`

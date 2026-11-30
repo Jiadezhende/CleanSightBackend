@@ -1,7 +1,7 @@
 # 注册表切到 session_service、写方句柄换成 `Session`、任务锁移入 run_control，删迁移桥
 
 > **变更状态**：生效中（2026-10-24）——session/mq 重构批 7
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_CLIENT_STATE.md](../kb/SERVICE_CLIENT_STATE.md)、[SERVICE_RUN_CONTROL.md](../kb/SERVICE_RUN_CONTROL.md)（2026-11-29）
 
 ## 概述
 

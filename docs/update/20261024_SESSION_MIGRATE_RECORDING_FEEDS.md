@@ -1,7 +1,7 @@
 # 检测落盘缓冲 / 渲染帧队列 / 最新渲染帧迁成 topic
 
 > **变更状态**：生效中（2026-10-24）——session/mq 重构批 5b
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_CLIENT_STATE.md](../kb/SERVICE_CLIENT_STATE.md)、[SERVICE_RECORDING.md](../kb/SERVICE_RECORDING.md)（2026-11-29）
 
 ## 概述
 

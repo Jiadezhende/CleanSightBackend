@@ -1,4 +1,4 @@
-> 更新时间：2026-10-17
+> 更新时间：2026-11-29
 > 依据来源：代码分析
 > 可信级别：以当前仓库代码、配置、测试为准；旧 docs 仅作待核验参考
 
@@ -10,9 +10,9 @@
 
 | 标记 | 量什么 | 谁打 | 形态 |
 |------|--------|------|------|
-| `[PRESSURE]` | 队列积压 / 丢帧 / 拒收 | `ClientQueues`（三条 CA 像素队列）、`StageAwareDispatcher`（stage deque） | 写者线程顺带驱动的周期快照，WARNING，专用 logger `app.pressure` |
+| `[PRESSURE]` | 队列积压 / 丢帧 / 拒收 | session `Fifo`（三条像素队列）、`StageAwareDispatcher`（stage deque） | 写者线程顺带驱动的周期快照，WARNING，专用 logger `app.pressure` |
 | `[VIZ_THROUGHPUT]` | 成帧速率亏空 | `VisualizationWorker` | 约 10 s 评估一次，有压力才打，自动三侧归因 |
-| `[BACKPRESSURE]` | decoder 入口准入丢帧 | `FFmpegDecoder`（每丢 100 帧一条 DEBUG）；`StreamService.get_pending_count` 取不到 CQ 时的 WARNING | 准入决策，不是队列积压 |
+| `[BACKPRESSURE]` | decoder 入口准入丢帧 | `FFmpegDecoder`（每丢 100 帧一条 DEBUG）；`StreamService.get_pending_count` 取不到 session 时的 WARNING | 准入决策，不是队列积压 |
 
 录制两条落盘队列与 `alarm_queue` 满了是每丢一次打一条 warning（`[recording] 队列已满` / `[AlarmService] 告警队列已满`），属同类问题，但不在以上任何体系内。
 
@@ -24,11 +24,11 @@
 
 | resource | 上报者 | 检查点 | 谓词 |
 |----------|--------|--------|------|
-| `ca_ready` | `ClientQueues` | `append_ca_ready_with_throttle` 内、队列锁外 | 深度 ≥ `ca_ready_maxlen × 0.5` |
-| `ca_raw` / `ca_processed` | `ClientQueues` | 各自 `append_*` 内、队列锁外 | 深度 ≥ `min(maxlen, max(maxlen × 0.5, 1.5 × 段长))`（默认 450 帧） |
+| `ca_ready` | `READY` | `Fifo.push` 后、session 锁外 | 深度 ≥ `ca_ready_maxlen × 0.5` |
+| `ca_raw` / `ca_processed` | `RAW` / `PROCESSED` | `Fifo.push` 后、session 锁外 | 深度 ≥ `min(maxlen, max(maxlen × 0.5, 1.5 × 段长))`（默认 450 帧） |
 | `stage_queue` | `StageAwareDispatcher` | 调度循环每 ~1 s 采样一次 | 同上 |
 
-- 队列存在谁那里，就由谁在写入方法里上报；不另起线程，不把水位判定散到各生产者。`ClientQueues` 因此天然只在 run 运行时汇报，`to_draining()` / `close()` 静默 `reset()` 计时与基线。
+- `Fifo.push` 在 session 锁内记录深度、队首时间和丢帧后，锁外报告压力。封闸与关闭重置 reporter 计时和基线。
 - 水位比 0.5、间隔 10 s 是 `pressure.py` 常量，等有真实压力数据再谈上 settings。
 - **被周期性整批消费的队列，水位必须高于一个批量**：`ca_raw` / `ca_processed` 由 sweeper 每满一段（300 帧）整段拉走，每攒满一段、还没被拉走的那一刻深度就到段长。`ca_maxlen` 降到 600 后 `× 0.5` 正好等于段长，每条队列周期性误报（15 路时每秒约 2 行，真压力被淹没）。水位取「落后半段」= 1.5 × 段长才表示消费方真的落后了。
 - 只有状态型资源接它；子进程死亡、wedge、落盘失败是**事件**，照常直接打 ERROR / WARNING。
@@ -69,7 +69,7 @@ dispatcher → proxy 的背压是 `submit()` 返回的布尔值，本身完全�
 reporter 个数 = 3 × 任务数 + active stage 数
 ```
 
-4 路流 + 2 个 stage = 14 个 reporter，全链路全压时 ≤ 84 行/分钟，平稳 0 行。与帧率、采样率无关：帧率翻倍或采样加密，日志量都不变。重连复用现有 CQ，重连风暴不会重置限频计时。
+4 路流 + 2 个 stage = 14 个 reporter，全链路全压时 ≤ 84 行/分钟，平稳 0 行。与帧率、采样率无关：帧率翻倍或采样加密，日志量都不变。重连复用现有 session，重连风暴不会重置限频计时。
 
 ## `_admit_to_stage` / `_stage_backpressure` 接缝已留，恒放行
 
@@ -78,7 +78,7 @@ dispatcher 的入口降帧挂载点已就位但透明放行；自动降帧 / 限
 ## 代码来源
 
 - `app/services/utils/pressure.py`（`PressureReporter`、reason 常量、logger `app.pressure`）
-- `app/services/client/queues.py`（三条 CA 队列上报、`_pressure_watermark`）
+- `app/services/session/core/channels.py`（FIFO 压力上报）、`app/services/session/topics.py`（队列水位）
 - `app/services/inference/online/detection/dispatcher.py`（`_stage_drops` / `_stage_rejects`、stage deque 上报、`_admit_to_stage`）
 - `app/services/inference/online/visualization/visualization_worker.py`（`[VIZ_THROUGHPUT]`）
 - `app/services/stream/{service,decoder}.py`（`[BACKPRESSURE]`）

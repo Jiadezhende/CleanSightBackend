@@ -1,4 +1,4 @@
-"""导入纪律门禁（规范 §7：唯一硬指标）
+"""导入纪律门禁，见 `DEVELOPMENT.md` 的「导入」小节。
 
 三条：
 
@@ -7,10 +7,10 @@
    （`app.main` 拽 torch、`persistence.*`（现 `alarm.*`）拽 cv2），都是模块级构造/re-export 悄悄引入的。
    独立进程入口另可登记不许拉起的本仓链路（`FORBIDDEN_APP_IMPORTS`）。
 2. **单例引用面**：服务单例只许被 `run_control`（编排中枢）/ `routers/*`（装配层）/
-   本包 `lifespan()` import。同时守住 `docs/DEVELOPMENT.md` §3 写下但无人检查的
+   本包 `lifespan()` import。同时守住 `docs/kb/ARCHITECTURE_PACKAGE_LAYERS.md` 中的
    「不建 service 对 service 的直接依赖」；另有两条方向门禁（services ↛ routers、
    alarm ↛ inference）按源码 AST 查。
-3. **相对 / 绝对的分工**：包内一律相对、跨包一律绝对（`DEVELOPMENT.md` §8）。这条不只是
+3. **相对 / 绝对的分工**：包内一律相对、跨包一律绝对。这条不只是
    风格——第 2 条与分层门禁都靠模块名判定，**跨包写成相对就能绕过它们**，所以由 `_abs_module()`
    把相对导入还原成绝对再判，并由本条锁死写法。
 
@@ -110,6 +110,8 @@ BUDGET = {
     "app.services.utils.media_timeline": (set(), 0.40),
     "app.services.utils.task_queue":   (set(), 0.20),   # stdlib only
     "app.services.utils.worker_guard": (set(), 0.20),   # stdlib only
+    # 收尸只调传进来的 Process / Queue 方法，自己不 import multiprocessing
+    "app.services.utils.process_group": (set(), 0.20),  # stdlib only
     "app.services.utils.pressure":     (set(), 0.20),   # stdlib only
     "app.services.utils.memory_budget": (set(), 0.20),  # stdlib only
     "app.services.utils.startup_latency": (set(), 0.20),  # stdlib only
@@ -144,9 +146,13 @@ BUDGET = {
     "app.services.inference.online.visualization.visualizer":   ({"cv2"}, 1.5),
     "app.services.inference.offline": (set(), 1.0),
     "app.services.inference.offline.segmentation": (set(), 1.0),
-    # 离线 CLI 是独立进程入口：`_isolate()` 必须先于任何 torch import，故模块级不许有
-    # 重依赖（torch 只能在 `run` 子命令里、隔离之后由 runner/策略拉起）。实测 ~0.03s。
+    # 离线 CLI 是独立进程入口：运行环境隔离在 analysis_child.execute()（其模块级必须 torch-free），
+    # 故 cli 模块级同样不许有重依赖（torch 只能在 `run` 子命令里、隔离之后由 worker/策略拉起）。实测 ~0.03s。
     "app.services.inference.offline.cli": (set(), 0.20),
+    # 离线作业子进程入口：spawn 会在 target 执行前先 import 本模块，故模块级不许有任何重依赖
+    # （torch 只能在 analysis_child.execute() 里、隔离之后由 worker/策略拉起）。父侧的 spawn /
+    # 进程句柄已并入 offline/service.py，其 torch-free 由 app.main 的预算（无 HEAVY）覆盖。
+    "app.services.inference.offline.analysis_child": (set(), 0.40),
     # 规则判定（LAYER_PACKAGES 白名单包，逐模块登记）：numpy + storage，不许 torch
     "app.services.inference.offline.compliance":          (set(), 0.50),
     "app.services.inference.offline.compliance.config":   (set(), 0.50),
@@ -156,6 +162,8 @@ BUDGET = {
     "app.services.alarm":       (set(), 1.0),
     # daemons：包根标记型；cleanup 只依赖 storage（stdlib）+ yaml
     "app.daemons":              (set(), 0.20),
+    "app.daemons.mediamtx": (set(), 0.20),
+    "app.daemons.mediamtx.instance": (set(), 0.50),
     "app.daemons.cleanup":      (set(), 0.20),
     # health_monitor 的协作者单例全在函数体内取：import 包 / 单例不拉起任何 app.services（实测 ~0.02s / ~0.05s）
     "app.daemons.health_monitor":          (set(), 0.20),
@@ -174,6 +182,10 @@ FORBIDDEN_APP_IMPORTS = {
     # 离线 CLI 与在线后端零代码耦合（见其 docstring）：import 期不得拉起后端装配或在线链路
     "app.services.inference.offline.cli": (
         "app.main", "app.routers", "app.services.inference.online", "app.services.stream",
+    ),
+    # 离线作业子进程入口：模块级拉起 worker 就等于把 torch 装在钉卡之前（子进程先 import 本模块）
+    "app.services.inference.offline.analysis_child": (
+        "app.services.inference.offline.worker",
     ),
 }
 
@@ -208,8 +220,8 @@ LAYER_PACKAGES = {
         "app.services.utils", "app.storage", "app.types", "app.settings",
     ),
     # 离线规则判定：只读盘上的离线产物做判定，与同级的 offline/segmentation 互不 import（分割侧见
-    # test_offline_segmentation_does_not_import_compliance），只由 offline/cli.py 串起来；
-    # 规则表由 cli 从 stage 配置取出、以 dict 传入，故连 inference.config 都不许碰。
+    # test_offline_segmentation_does_not_import_compliance），只由 offline/worker.py 串联；
+    # 规则表由 worker 从 stage 配置取出、以 dict 传入，故连 inference.config 都不许碰。
     "app/services/inference/offline/compliance": (
         "app.services.inference.offline.compliance", "app.storage", "app.types",
     ),
@@ -232,6 +244,7 @@ SINGLETONS = {
     "offline_job_service": "app.services.inference.offline.instance",
     "alarm_service": "app.services.alarm.instance",
     "cleanup_worker": "app.daemons.cleanup.instance",
+    "mediamtx_worker": "app.daemons.mediamtx.instance",
     "recording_service": "app.services.recording.instance",
     "health_monitor_worker": "app.daemons.health_monitor.instance",
     "run_control_service": "app.services.run_control.instance",
@@ -334,7 +347,7 @@ def _iter_app_py_files():
 
 
 def _own_package(path: Path) -> str:
-    """文件所属包的点分名（`app/services/x/manager.py` 与 `app/services/x/__init__.py` 同为 `app.services.x`）。"""
+    """文件所属包的点分名（`app/services/x/service.py` 与 `app/services/x/__init__.py` 同为 `app.services.x`）。"""
     parts = path.relative_to(REPO_ROOT).with_suffix("").parts
     return ".".join(parts[:-1])
 
@@ -431,6 +444,7 @@ OFFLINE_DIR = APP_DIR / "services" / "inference" / "offline"
 OFFLINE_IMPL_DIR = OFFLINE_DIR / "segmentation" / "impl"
 OFFLINE_IMPL_ALLOWED = (
     "app.services.inference.offline.segmentation.segmenter",
+    "app.services.inference.offline.segmentation.utils",
     "app.services.inference.resample",
     "app.types",
 )
@@ -451,7 +465,7 @@ def test_offline_impl_imports_only_framework_contract(unit, files):
     """一个离线策略只许 import 自己与框架契约（`OFFLINE_IMPL_ALLOWED`）。
 
     历史策略要长期保留做对照：特征 / 后处理随权重冻结，策略间共享一份代码，改一处就会让别的历史模型静默漂移。
-    宁可复制，不许跨包 import；存储、client、其他 service 一律经 Runner 注入的 `OfflineContext`。
+    宁可复制，不许跨包 import；存储、client、其他 service 一律经离线 worker 注入的 `OfflineContext`。
     """
     def ok(name):
         return any(name == a or name.startswith(a + ".") for a in (unit, *OFFLINE_IMPL_ALLOWED))
@@ -537,7 +551,7 @@ def test_offline_segmentation_does_not_import_compliance():
     violations = _imports_under(OFFLINE_DIR / "segmentation", "app.services.inference.offline.compliance")
     assert not violations, (
         "离线分割 import 了规则判定：\n  " + "\n  ".join(violations)
-        + "\n两者只在 offline/cli.py 串联；需要的结果请经盘上产物交接。"
+        + "\n两者由 offline/worker.py 串联；需要的结果请经盘上产物交接。"
     )
 
 
@@ -552,14 +566,14 @@ def test_alarm_does_not_import_inference():
 
 
 def test_intra_package_relative_cross_package_absolute():
-    """包内一律相对、跨包一律绝对、相对不上翻（`DEVELOPMENT.md` §8）。
+    """包内一律相对、跨包一律绝对、相对不上翻（见 `DEVELOPMENT.md` 的「导入」小节）。
 
     风格只是表层收益；真正的理由是上面两条门禁与分层白名单都按模块名判定，写法不统一
     就有第二种表达同一依赖的方式，改门禁时容易只覆盖一种。三类违规分开报，各自给出改法。
     """
     up_level, should_be_relative, should_be_absolute = [], [], []
 
-    for path in list(_iter_app_py_files()) + sorted((REPO_ROOT / "mediamtx_gateway").glob("*.py")):
+    for path in _iter_app_py_files():
         if "__pycache__" in path.parts:
             continue
         rel = path.relative_to(REPO_ROOT).as_posix()

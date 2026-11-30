@@ -1,7 +1,7 @@
 # session 迁移桥：start_run / stop_run 同步注册 session，CQ 挂 `cq.sess`
 
 > **变更状态**：生效中（2026-10-24）——session/mq 重构批 2
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_CLIENT_STATE.md](../kb/SERVICE_CLIENT_STATE.md)、[SERVICE_RUN_CONTROL.md](../kb/SERVICE_RUN_CONTROL.md)（2026-11-29）
 
 ## 概述
 

@@ -1,7 +1,7 @@
 # 删除 client 包：配置读取平移进 session 包，session 包上导入门禁，开发规范 §3 改为「跨服务运行数据走 topic」
 
 > **变更状态**：生效中（2026-10-24）——session/mq 重构批 8（收尾）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_CLIENT_STATE.md](../kb/SERVICE_CLIENT_STATE.md)、[ARCHITECTURE_PACKAGE_LAYERS.md](../kb/ARCHITECTURE_PACKAGE_LAYERS.md)（2026-11-29）
 
 ## 概述
 
@@ -11,7 +11,7 @@
 ## 变更背景
 
 - **承接**：批 7（[20261024_SESSION_REGISTRY_SWITCH](20261024_SESSION_REGISTRY_SWITCH.md)）后 `ClientService` / `ClientQueues` 已无调用方，client 包只剩配置读取还在用。
-- 提案 T6：删 client 包与 CQ、配置读取平移、导入门禁、§3 改写。按 DEVELOPMENT.md §6，删旧单独成批。
+- 提案 T6 把删除旧 client 包与 CQ、迁移配置读取、补导入门禁放在收尾批次。
 
 ## 方案详情
 
@@ -36,7 +36,7 @@
 | 推理侧新增或改通道 | 改 client 包 | 改 `inference/online/topics.py` 与读写方 |
 | 写门 | 逐方法手写、3 种变体、锁外检查 | channel 统一执行，与状态切换同锁 |
 | 每 run 辅助状态 | viz / health_monitor 各建 task_id 表 | topic，随 run 关闭释放（告警账本为显式例外） |
-| 锁序 | 隐式 | DEVELOPMENT.md §9 三层约定 + 锁表 |
+| 锁序 | 隐式 | [编排锁、外层锁和叶子锁](../kb/DESIGN_CONCURRENCY_AND_QUEUES.md#锁序约定) |
 | 拓扑查询 | 读 CQ + 各 worker | `grep "channel(TOPIC)"` 得全部读写点 |
 
 **自测结果**

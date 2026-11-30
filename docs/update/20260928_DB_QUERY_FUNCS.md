@@ -14,8 +14,7 @@
 
 - **现状**：`clean_task` / `clean_alarm` 的查询内联在 4 个 router 里，各自 `next(get_db())` 取 session、
   各自包 `DatabaseError`；`app/db/` 只有表映射（20260928 DB 包搬家时留下的待办）。
-- **触发来源**：routers 业务逻辑下沉，阶段 1 只新增下层能力；迁移调用点在阶段 2 按 router 文件分批做
-  （`DEVELOPMENT.md` §6：新实现先独立落地、测绿，再迁调用点，最后删旧）。
+- **触发来源**：把查询逻辑下沉到 DB 层。阶段 1 提取并独立验证查询函数，阶段 2 按 router 文件分批迁移调用方，再删除旧查询逻辑。
 - **承接**：建立在 `app/db/` 独立成包（`database.py` / `tasks.py` / `alarms.py`）之上。
 
 ## 方案详情

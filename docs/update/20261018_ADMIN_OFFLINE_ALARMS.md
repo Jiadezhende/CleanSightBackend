@@ -1,7 +1,7 @@
 # admin 离线推理页显示盘上规则告警（过渡期能力，入库后整体退场）
 
 > **变更状态**：生效中（2026-10-18）；过渡期能力，离线告警稳定后改为直接入库，本记录的改动按「退场清单」删除
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [ARCHITECTURE_API_SURFACE.md](../kb/ARCHITECTURE_API_SURFACE.md)、[ARCHITECTURE_STORAGE_AND_SCHEMA.md](../kb/ARCHITECTURE_STORAGE_AND_SCHEMA.md)（2026-11-29）
 
 ## 概述
 
