@@ -1,7 +1,7 @@
 # run 生命周期先行修复：`/start` 幂等、拆除落盘、录像取帧串行、health_monitor 生命周期写统一经 run_control
 
 > **变更状态**：生效中（2026-10-23）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_RUN_CONTROL.md](../kb/SERVICE_RUN_CONTROL.md)、[SERVICE_HEALTH_MONITOR.md](../kb/SERVICE_HEALTH_MONITOR.md)、[SERVICE_RECORDING.md](../kb/SERVICE_RECORDING.md)（2026-11-29）
 
 ## 概述
 

@@ -1,7 +1,7 @@
 # admin / lab 接口去掉 `-f3m8` 混淆后缀：`/admin-f3m8` → `/admin`，`/lab-f3m8` → `/lab`
 
 > **变更状态**：生效中（2026-10-25）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [ARCHITECTURE_API_SURFACE.md](../kb/ARCHITECTURE_API_SURFACE.md)、[SERVICE_GATEWAY_MEDIAMTX.md](../kb/SERVICE_GATEWAY_MEDIAMTX.md)（2026-11-29）
 
 ## 概述
 

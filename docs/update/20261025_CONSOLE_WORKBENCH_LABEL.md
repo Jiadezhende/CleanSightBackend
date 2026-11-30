@@ -1,7 +1,7 @@
 # 控制台第 3 批：工作台接入送标——时间轴拖选成片段，只重提失败段，上限取自后端
 
 > **变更状态**：生效中（2026-10-25）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [ARCHITECTURE_CONSOLE.md](../kb/ARCHITECTURE_CONSOLE.md)、[SERVICE_LAB.md](../kb/SERVICE_LAB.md)（2026-11-29）
 
 ## 概述
 

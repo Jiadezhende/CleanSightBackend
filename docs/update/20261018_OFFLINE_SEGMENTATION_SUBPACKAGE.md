@@ -1,7 +1,7 @@
 # 离线动作分割收进 `offline/segmentation/` 子包，与规则判定 `offline/compliance/` 并列
 
 > **变更状态**：生效中（2026-10-18）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_INFERENCE.md](../kb/SERVICE_INFERENCE.md)、[ARCHITECTURE_PACKAGE_LAYERS.md](../kb/ARCHITECTURE_PACKAGE_LAYERS.md)（2026-11-29）
 
 ## 概述
 

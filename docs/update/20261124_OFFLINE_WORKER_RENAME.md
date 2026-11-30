@@ -2,7 +2,7 @@
 
 > **变更状态**：生效中（2026-11-24，当前分支）
 >
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_INFERENCE.md](../kb/SERVICE_INFERENCE.md)、[ARCHITECTURE_STORAGE_AND_SCHEMA.md](../kb/ARCHITECTURE_STORAGE_AND_SCHEMA.md)（2026-11-29）
 
 ## 概述
 

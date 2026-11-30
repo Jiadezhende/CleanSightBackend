@@ -1,4 +1,4 @@
-"""导入纪律门禁（规范 §7：唯一硬指标）
+"""导入纪律门禁，见 `DEVELOPMENT.md` 的「导入」小节。
 
 三条：
 
@@ -7,10 +7,10 @@
    （`app.main` 拽 torch、`persistence.*`（现 `alarm.*`）拽 cv2），都是模块级构造/re-export 悄悄引入的。
    独立进程入口另可登记不许拉起的本仓链路（`FORBIDDEN_APP_IMPORTS`）。
 2. **单例引用面**：服务单例只许被 `run_control`（编排中枢）/ `routers/*`（装配层）/
-   本包 `lifespan()` import。同时守住 `docs/DEVELOPMENT.md` §3 写下但无人检查的
+   本包 `lifespan()` import。同时守住 `docs/kb/ARCHITECTURE_PACKAGE_LAYERS.md` 中的
    「不建 service 对 service 的直接依赖」；另有两条方向门禁（services ↛ routers、
    alarm ↛ inference）按源码 AST 查。
-3. **相对 / 绝对的分工**：包内一律相对、跨包一律绝对（`DEVELOPMENT.md` §8）。这条不只是
+3. **相对 / 绝对的分工**：包内一律相对、跨包一律绝对。这条不只是
    风格——第 2 条与分层门禁都靠模块名判定，**跨包写成相对就能绕过它们**，所以由 `_abs_module()`
    把相对导入还原成绝对再判，并由本条锁死写法。
 
@@ -566,7 +566,7 @@ def test_alarm_does_not_import_inference():
 
 
 def test_intra_package_relative_cross_package_absolute():
-    """包内一律相对、跨包一律绝对、相对不上翻（`DEVELOPMENT.md` §8）。
+    """包内一律相对、跨包一律绝对、相对不上翻（见 `DEVELOPMENT.md` 的「导入」小节）。
 
     风格只是表层收益；真正的理由是上面两条门禁与分层白名单都按模块名判定，写法不统一
     就有第二种表达同一依赖的方式，改门禁时容易只覆盖一种。三类违规分开报，各自给出改法。

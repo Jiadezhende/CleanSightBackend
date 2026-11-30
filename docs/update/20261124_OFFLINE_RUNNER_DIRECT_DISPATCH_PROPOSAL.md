@@ -4,7 +4,7 @@
 >
 > **落地记录**：[20261128_OFFLINE_JOB_DIRECT_DISPATCH](20261128_OFFLINE_JOB_DIRECT_DISPATCH.md)（模块切分、结果通道与验证结果以落地记录为准）
 >
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_INFERENCE.md](../kb/SERVICE_INFERENCE.md)（2026-11-29）
 
 `OfflineJobService` 为每个作业启动独立子进程，直接调用 `OfflineWorker.run(spec)`。服务通过进程间通道接收结构化结果。CLI 保留为人工测试、排障和查询入口，和服务共用 Worker。
 

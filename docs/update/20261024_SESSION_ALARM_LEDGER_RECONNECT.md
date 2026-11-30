@@ -1,7 +1,7 @@
 # 告警账本平移进 alarm_sink、`first_inference` 埋点下放写回、重连状态迁成 `RECONNECT_STATE`
 
 > **变更状态**：生效中（2026-10-24）——session/mq 重构批 6
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_ALARM.md](../kb/SERVICE_ALARM.md)、[SERVICE_HEALTH_MONITOR.md](../kb/SERVICE_HEALTH_MONITOR.md)（2026-11-29）
 
 ## 概述
 

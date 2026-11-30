@@ -1,24 +1,24 @@
-> 更新时间：2026-10-17
+> 更新时间：2026-11-29
 > 依据来源：代码分析
 > 可信级别：以当前仓库代码、配置、测试为准；旧 docs 仅作待核验参考
 
 # Stream Service
 
-每个 run 一个 FFmpeg 解码器，把帧写进该 run 的 ClientQueues（下称 CQ）。运行键 = int `task_id`；系统只用 RTSP。
+每个 run 一个 FFmpeg 解码器，把帧写进该 run 的 Session。运行键 = int `task_id`；系统只用 RTSP。
 
-`StreamService` 只是 decoder 注册表 + 生命周期编排：读帧在 decoder 自持线程里，服务侧没有轮询线程，构造无副作用。类在 `service.py`，单例 `stream_service` 在 `instance.py`；`__init__.py` 只有 `lifespan()`（无启动段，finally 里调 `shutdown()`）。CQ 只取不建：`client_service.get(task_id)` 取不到时记 error、decoder 空跑（说明调用序错了）。
+`StreamService` 只是 decoder 注册表 + 生命周期编排：读帧在 decoder 自持线程里，服务侧没有轮询线程，构造无副作用。类在 `service.py`，单例 `stream_service` 在 `instance.py`；`__init__.py` 只有 `lifespan()`（无启动段，finally 里调 `shutdown()`）。Session 由 RunControlService 先注册，StreamService 按 task_id 获取，decoder 持有该 run 的句柄。
 
 ## StreamService 公开方法
 
 | 方法 | 语义 |
 | ---- | ---- |
 | `start_stream(task_id, url)` | 先注册 decoder 再同步 `start()`。同 task 已有存活 decoder → `ConflictError`；已死的先清掉。首次 `start()` 失败**不抛**，decoder 留在字典里，由健康监控下个 tick 重连 |
-| `stop_stream(task_id)` | 从字典弹出后交 daemon 线程异步 `stop()`，不阻塞调用方；迟到帧由 CQ 写门（DRAINING/CLOSED）拦下 |
-| `restart_stream(task_id, url) → bool` | 锁外同步停旧 → 锁内清旧、建新、`start()`，复用现有 CQ。旧 reader join 完新 reader 才写 `ca_ready`，保住 SPSC 单生产者，也避免新旧进程在 MediaMTX 同路径上抢连接。吞掉所有异常、失败返回 False，不阻塞健康监控线程 |
+| `stop_stream(task_id)` | 在注册表锁内摘掉 decoder，锁外同步 `stop()`。拆 run 时 session 已封闸 |
+| `restart_stream(task_id, url) → bool` | 捕获旧 decoder → 锁外同步停旧 → 锁内核对槽位仍是旧对象才建新并启动。沿用现有 session，身份失配或失败返回 False |
 | `is_decoder_alive(task_id)` | decoder 子进程是否存活，即健康监控的断流判据 |
 | `get_all_task_ids()` | 已**注册**的 task_id，不看死活——「已死待重连」的 decoder 必须留在里面 |
 | `get_stream_info(task_id)` | `{"url": 重写后的拉流地址}` 或 None；重连只需 url |
-| `get_pending_count(task_id)` | `ca_ready` 深度，供 decoder 准入背压 |
+| `get_pending_count(task_id)` | `READY` 深度，供 decoder 准入背压 |
 | `shutdown()` | 摘走全部 decoder 后逐个同步 `stop()`。停机时各 run 的 decoder 已由 `run_control` 拆掉（见 [SERVICE_RUN_CONTROL.md](SERVICE_RUN_CONTROL.md)），这里只收不属于任何 run 的残留 |
 
 ## FFmpegDecoder：同步起、自持读线程、SIGKILL 停
@@ -27,16 +27,16 @@
 - **`start()`**：Popen 后等 0.1 s 看是否秒退；秒退则 `wait(1.0)` 回收僵尸，按 stderr 标记（404 / not found / connection refused 等网络类）抛 `StreamConnectionError`（可重试），否则抛 `FFmpegError`（致命）；二进制不存在也抛 `FFmpegError`。
 - **`_reader_loop`**：阻塞读 stdout，双平台同一路径；开头捕获 stdout 本地引用，避开 `stop()` 置 `proc=None` 的 TOCTOU；`_read_frame` 返回 None（EOF）或 `ValueError` 即正常退出，不自行重启。
 - **`_read_frame`：每帧新数组 + `readinto` 读满**：`np.empty(frame_size)` 后循环 `readinto` 直到读满一帧，EOF 时不足一帧的残帧丢弃、返回 None。内核直接写进帧数组，拼帧不持 GIL（多路并发时主进程 GIL 的主要释放点）。
-  - **不得复用读缓冲**：`ca_raw` / `ca_ready` / 最新帧快照 / 录像段都持有同一帧引用，复用会静默覆盖在排的帧。
+  - **不得复用读缓冲**：`RAW` / `READY` / `LATEST_RAW` / 录像段都持有同一帧引用，复用会静默覆盖在排的帧。
   - **帧读满即置只读**（`writeable = False`）：同一数组被录像、推理、实时画面共用，任何一处原地写都会污染全部下游；下游需要改像素必须先 `copy()`，原地写会抛 `ValueError`。
 - **`stop()`**：进程活着就直接 SIGKILL，再无条件 `wait(timeout)` 回收、关管道，锁外 join 两个线程。只解码到 pipe、无产物可损坏，卡在死 socket 上的 ffmpeg 又收不到 SIGTERM，优雅等待只会白耗 ~2 s。
 - **输出规范化为 CFR**：`-vf scale=W:H,fps=raw_fps -vsync drop`，rawvideo bgr24、默认 640x480；帧率只取 `settings.raw_fps`，yaml 不写 fps。
-- **帧与去向**：`Frame.timestamp = time.time()`（读到帧的墙钟时刻）；写 `ca_raw`（全帧率）、`ca_ready`（经准入背压与抽帧）、`latest_raw_frame / latest_raw_timestamp`。
-- `settings.ffmpeg_path` 与 `_rtsp_input_opts()` 每次建命令时读，改 env 不用重启进程。
+- **帧与去向**：`Frame.timestamp = time.time()`（读到帧的墙钟时刻），同一个只读帧写 `RAW`（全帧率）、`LATEST_RAW`（最新帧）和经准入、抽帧后选中的 `READY`。`LATEST_RAW` 首次写入成功时记录首帧延迟。
+- `settings.ffmpeg_path` 与 `_rtsp_input_opts()` 在构建 FFmpeg 命令时读取。Settings 的加载与覆盖规则见 [SERVICE_SETTINGS.md](SERVICE_SETTINGS.md)。
 
 ## 准入背压只丢推理帧，录像照写
 
-decoder 每解析出一帧，经 `manager.get_pending_count()`（manager 即 StreamService，这条回读是有意保留的）取 `ca_ready` 深度，容量取 CQ 的 `ca_ready_maxlen`（独立浅上限，见 [SERVICE_CLIENT_STATE.md](SERVICE_CLIENT_STATE.md)）。占用率 ≥ `backpressure_ratio`（默认 0.90，`config/stream_config.yaml`）时，该帧不进 `ca_ready`，计 `frame_drop_total{reason="ingress_backpressure"}`，每丢 100 帧打一条 DEBUG `[BACKPRESSURE]`；`ca_raw` 照写。解析异常计 `reason="decode_error"`。进 `ca_ready` 之后的整数抽帧与队满兜底在 CQ 内，见 [SERVICE_CLIENT_STATE.md](SERVICE_CLIENT_STATE.md)。
+decoder 每读出一帧，经 `manager.get_pending_count(task_id)` 取 `READY` 深度，以捕获的 session 上该 FIFO 的容量计算占用。达到 `backpressure_ratio`（默认 0.90）时跳过推理腿，计 `ingress_backpressure`，每丢 100 帧打 DEBUG；`RAW` 照写。准入后由 decoder 每 N 帧保留 1 帧，`READY.push` 满时再拒收。详见 [Session 通道](SERVICE_CLIENT_STATE.md)。
 
 ## 拉流读超时：判死延迟是 `-timeout` 的 2 倍
 
@@ -68,4 +68,4 @@ decoder 每解析出一帧，经 `manager.get_pending_count()`（manager 即 Str
 - `app/services/stream/decoder.py`（`_rtsp_input_opts` / `FFmpegDecoder`）
 - `app/services/stream/{__init__,instance,config}.py`、`config/stream_config.yaml`
 - `app/settings.py`（`raw_fps`、`rtsp_read_timeout_s`）
-- `tests/test_decoder_read_frame.py`（短读跨边界拼帧、EOF 残帧丢弃、每帧独立数组）、`tests/test_rtsp_read_timeout.py`、`tests/test_stream_rewrite.py`、`tests/test_reconnect_on_initial_failure.py`
+- `tests/test_decoder_read_frame.py`（短读跨边界拼帧、EOF 残帧丢弃、每帧独立数组）、`tests/test_rtsp_read_timeout.py`、`tests/test_stream_rewrite.py`、`tests/test_reconnect_on_initial_failure.py`、`tests/test_stream_restart_identity.py`、`tests/test_stream_stop_sync.py`、`tests/test_decoder_session_writes.py`

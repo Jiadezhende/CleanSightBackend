@@ -87,6 +87,9 @@ instance/
 # Sphinx documentation
 docs/_build/
 
+# 本地设计草稿、原型与配图
+/docs/design/
+
 # PyBuilder
 target/
 
@@ -185,6 +188,8 @@ integration_tests/fixtures/*.mp4
 !.claude/skills/
 command.txt
 AGENTS.md
+# 仓库根目录的 Codex 协作指南由团队共享
+!/AGENTS.md
 # 第三方 MediaMTX 安装目录，旧布局的本地二进制也继续忽略
 .mediamtx/
 # 配置位于 config/mediamtx.yml，mediamtx/LICENSE 随仓库走

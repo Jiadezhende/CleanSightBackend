@@ -1,4 +1,4 @@
-> 更新时间：2026-10-17
+> 更新时间：2026-11-29
 > 依据来源：代码分析（`app/types/exceptions.py` + `app/services/utils/worker_guard.py` + `app/services/alarm/alarm_worker.py` + `app/main.py` 异常处理器 + 调用点统计）
 > 可信级别：以当前仓库代码、配置、测试为准；旧 docs 仅作待核验参考
 
@@ -53,7 +53,7 @@
 | 降级产物 | 格式区分不了「失败」与「没检出」时，失败帧不落盘 | `detections.jsonl` 不带 `success`，任一源失败的帧不进 `ca_detections`；离线侧见时间空洞，整 run 全失败则 `skipped` |
 | 参数错误 | 服务边界 400，不路由到兜底实现 | `resolve_stage` 对未配置 step 抛 `ValidationError`，锁外、动旧 run 之前校验；离线 `require_offline` 400 |
 | 配置错误 | 启动即失败，不静默少组件 | `StageFactory` 任一组件构造失败即抛，`InferenceService` 包成 `RuntimeError`，后端起不来 |
-| 无可用性要求的路径 | 不兜底，失败让人看见 | 离线 Runner 未配置 → `ValidationError`；算法异常作业 `failed`；离线权重缺失 → `FileNotFoundError`（先于 import torch）；mstcn2-role-embed 缺 raw 帧整次失败、不跳手 |
+| 无可用性要求的路径 | 不兜底，失败让人看见 | 离线 step 缺少策略配置 → `ValidationError`；算法异常作业 `failed`；离线权重缺失 → `FileNotFoundError`（先于 import torch）；Concat 有手框但缺对应 raw 帧时分割失败 |
 | 加速用的旁路（缓存） | 永远不让主作业失败：读坏当未命中重算，写失败只告警 | 离线 `OfflineContext.load_cache` / `save_cache`（[SERVICE_INFERENCE.md](SERVICE_INFERENCE.md)） |
 | 只影响局部的启动预检 | 只告警、不阻断启动；能阻断的只有全局资源不足 | 离线物料缺失逐条 WARNING（只影响该 stage 的离线作业）；启动内存自检超预算默认拒绝启动（[ARCHITECTURE_OVERVIEW.md](ARCHITECTURE_OVERVIEW.md)） |
 
@@ -79,7 +79,7 @@
 
 - `app/types/exceptions.py`（8 个异常与 retryable / fatal）
 - `app/services/alarm/{alarm_worker,reporter}.py`（`_report_with_retry` / `_should_retry` / `_retry_delay`）
-- `app/services/utils/{worker_guard,task_queue}.py`、`app/services/inference/online/visualization/render_proxy.py`、`app/services/inference/offline/{runner,service}.py`
+- `app/services/utils/{worker_guard,task_queue}.py`、`app/services/inference/online/visualization/render_proxy.py`、`app/services/inference/offline/{worker,service}.py`
 - `app/main.py`（10 个 exception handler、`main()` fail-fast、lifespan 嵌套）、`app/services/run_control/{__init__,service}.py`（停机拆 run）
 - `app/services/inference/__init__.py`、`app/services/inference/online/service.py`（`stop`、`resolve_stage`、构造失败包 `RuntimeError`）
 - `app/services/inference/online/detection/{stage_worker,infer_proxy,service}.py`、`app/services/inference/stage_factory.py`、`app/services/inference/config.py`（`require_offline`）

@@ -1,7 +1,7 @@
 # 推理快照、时序叠字、viz 去重时间戳迁成 topic
 
 > **变更状态**：生效中（2026-10-24）——session/mq 重构批 3
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_CLIENT_STATE.md](../kb/SERVICE_CLIENT_STATE.md)、[SERVICE_INFERENCE.md](../kb/SERVICE_INFERENCE.md)（2026-11-29）
 
 ## 概述
 

@@ -1,7 +1,7 @@
 # 控制台第 2 批：回放工作台上线，raw / processed 按墙钟对时，时间轴标出断流与告警
 
 > **变更状态**：生效中（2026-10-25）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [ARCHITECTURE_CONSOLE.md](../kb/ARCHITECTURE_CONSOLE.md)、[BUSINESS_TRACEBACK_AND_LAB.md](../kb/BUSINESS_TRACEBACK_AND_LAB.md)（2026-11-29）
 
 ## 概述
 

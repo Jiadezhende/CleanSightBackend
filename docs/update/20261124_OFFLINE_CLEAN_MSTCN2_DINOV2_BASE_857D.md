@@ -1,7 +1,7 @@
 # CLEAN 新增 857 维 DINOv2 离线分割策略
 
 > **变更状态**：生效中（2026-11-24，可按 stage 配置启用）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_INFERENCE.md](../kb/SERVICE_INFERENCE.md)（2026-11-29）
 
 ## 概述
 

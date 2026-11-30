@@ -1,4 +1,4 @@
-> 更新时间：2026-10-17
+> 更新时间：2026-11-29
 > 依据来源：代码分析
 > 可信级别：以当前仓库代码、配置、测试为准；旧 docs 仅作待核验参考
 
@@ -44,11 +44,9 @@
 
 - 失败抛 `PersistenceError(task_id=…, step_id=…, operation="alarm_http_report", retryable=True)`，走上表第二行按退避重试。告警链路（`alarm_sink` → `AlarmReportTask` → `AlarmReporter`）只带 `task_id` + `step_id`，不带 `client_id`。
 
-## 过闸与编排归 inference 域
+## 在线告警使用每 run 账本
 
-过闸去重（5 s 冷却）、mode 归属、别名烧录都在 inference 侧：`ClientQueues.append_alarm_record_with_gate` 按 `(metric, mode)` 管冷却窗口与前端环形日志；`inference/online/temporal/alarm_sink.persist_alarms` 编排「过闸 → 入日志 → `alarm_service.persist_alarm`」。调用方：temporal actor（实时）、`RunControlService.stop_run`（结算，含停机）、`InferenceService.stop()`（停机兜底，正常为空）。告警服务只读 `alarm_info` 里定好的字段。
-
-依赖方向只许 inference → alarm：`alarm_sink` 是单例引用面的具名例外，`test_alarm_does_not_import_inference` 锁死反向。
+`alarm_sink.persist_alarms` 按 `Session` 弱引用取得 `AlarmLedger`。账本锁内原子判断 5 s 冷却（metric + mode）、赋 seq、入前端环形日志。通过后交给 `alarm_service.persist_alarm`。实时 actor 与拆除结算使用同一路径，DRAINING 时可继续入账，CLOSED 时拒绝。前端增量从 `snapshot(since_seq)` 读取，seq 与记录在同一账本锁内快照。离线规则告警独立落同 run 下 `alarms.jsonl`，供回看。
 
 ## 配置
 
@@ -58,6 +56,6 @@
 
 - `app/services/alarm/{__init__,service,instance,alarm_worker,reporter,config,types}.py`
 - `app/types/exceptions.py`（`PersistenceError` 构造签名）
-- `app/services/inference/online/temporal/alarm_sink.py`、`app/services/client/queues.py`（`append_alarm_record_with_gate`）
+- `app/services/inference/online/temporal/alarm_sink.py`、`app/services/inference/online/temporal/alarm_ledger.py`、`app/services/inference/offline/compliance/checker.py`
 - `app/settings.py`（`alarm_report_url`）、`config/persistence_config.yaml`
 - `tests/test_exception_handling.py`（`_should_retry` / `_retry_delay` / `_report_with_retry` + `retry_total`；`test_reporter_http_failure_is_retried` 走真实 reporter）、`tests/test_alarm_sink.py`、`tests/test_alarm_increment.py`

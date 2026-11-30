@@ -1,165 +1,39 @@
-> 更新时间：2026-11-20
+> 更新时间：2026-11-29
 > 依据来源：代码分析
-> 可信级别：以当前仓库代码、配置、测试为准；旧 docs 仅作待核验参考
+> 可信级别：以当前仓库代码、配置、测试为准
 
 # Configuration Service
 
-配置由三部分组成：`app/settings.py`（加载单份 config/settings.yaml，支持 CLEANSIGHT_* 进程变量覆盖）、服务 YAML、
-少量页面可改的运行时配置文件。Settings 全部字段、加载规则、默认值及迁移说明统一见
-[SERVICE_SETTINGS.md](SERVICE_SETTINGS.md)，运行操作见显式 [/run](../../.claude/skills/run/SKILL.md)。
+部署配置、服务编排和 Lab 页面设置有各自的生效入口。判断改哪处时，先看参数的使用范围与生效时机。
 
-## fps / 时间配置分三层，衍生量永不进 yaml
+## 配置作用域与覆盖顺序
 
-| 层 | 放什么 | 判据 |
-|----|--------|------|
-| settings（`app/settings.py`） | 跨模块单一真源的真旋钮 + 时间概念 | 可自由调、不与某个产物强绑 |
-| yaml（`config/*.yaml`） | 编排（选哪条 pipeline / 流）+ 契约（随产物钉死的量） | 配错会崩，或语义是「选择 / 契约」 |
-| 衍生量（代码属性） | 由 settings 算出的换算结果 | 必须与真源一致，进 yaml 就成了第二真源 |
+- **部署与跨模块共用项**由 [Settings](../../app/settings.py) 提供。进程中的 `CLEANSIGHT_*` 优先于 `config/settings.yaml`，其后使用字段默认值。文件固定从项目根读取，部署凭据、端口、网关配额、设备、存储和模型根等都走这个入口。改动后需要重启。字段、空值限制与迁移说明见 [Settings 运行配置](SERVICE_SETTINGS.md)。
+- **单服务的编排和局部参数**由对应 YAML 提供，默认读取 Settings 解析出的 `config_dir`。服务各自加载、校验与处理异常，调整后应核对实际生效值。配置路径和值的来源见下文。
+- **Lab 送标页面设置**持久化到存储根下的 `lab_runtime_config.json`。可用文件优先，缺失或读取失败时回到 Settings 所提供的 URL 和默认项目。页面还能选择任务列表数据源，保存即时生效。Label Studio token 始终来自 Settings。[运行时配置](../../app/services/lab/runtime_config.py) · [Lab 服务](SERVICE_LAB.md)
+- **试纸比色**配置随独立算法包维护，读取包内 `params.yaml`。档位覆盖基础参数，改动后需要重启。[算法配置](../../app/services/algorithm/colorstrip/params.yaml) · [算法服务](SERVICE_ALGORITHM.md)
 
-- **真旋钮只有两个**：`raw_fps = 30`（解码 CFR 帧率）、`inference_decimation = 2`（检测抽帧每 N 帧留 1）。
-  检测率 = `raw_fps / inference_decimation`，整数因子只能命中整除率（30 → 15 / 10 / 7.5 / 6…）。
-- **时间概念**以秒声明：`ca_maxlen_seconds = 20`、`ca_segment_seconds = 10`（HLS 段长由后者触发）、`ca_ready_seconds = 2.0`。
-- **衍生量**：`settings.inference_fps`（= 15.0）、`ClientConfig.ca_maxlen` / `ca_segment_len`（× `raw_fps` = 600 / 300 帧）、
-  `ClientConfig.ca_ready_maxlen`（× `inference_fps` = 30 帧），经 `cq_kwargs()` 传给 CQ（`inference_decimation` 同路）、`DecoderConfig.default_fps`（= `raw_fps`，ffmpeg `fps=`）、
-  `VisualizationWorkerPool.target_fps`（轮询率 = `raw_fps`）/ `output_fps`（= `inference_fps`）。
-- **yaml 里唯一的 fps 是 `model_input_fps`**（现只在 `CleanOperator`，7.5）。它是模型契约，配错不崩、静默变差，故必填并在
-  加载期校验：在线 `TemporalOperator.__init__` 要求 >0 且 ≤ `settings.inference_fps`。离线策略的入模帧率随权重固定，
-  写在各策略包的 `contract` / 模块常量里（默认 mstcn2-role-embed 为 15）；只有历史策略 `CleanGRUNodepSegmenter` 仍收
-  `model_input_fps` 参数，构造要求 >0，入模时检测帧率低于它即 `ValueError`。
-- **运行时从帧 ts 反推、不读任何配置**：HLS 段编码 fps（`app/storage/hls/_encode.py::effective_fps` = `(N-1)/span`，
-  落在 [1, 60] 外或单帧 / span≤0 时回退 15.0）、WS 推帧率（`ai.py`）、模型入模密度
-  （`app/services/inference/resample.py::resample_by_ts`）。
+依赖和工具由显式 [/install](../../.claude/skills/install/SKILL.md) 准备。部署配置、物料核对和启动验证由显式 [/run](../../.claude/skills/run/SKILL.md) 处理。
 
-### yaml 写进未知字段：只有 recording 会当场崩
+## 帧率和时间要按消费方的时钟换算
 
-| loader | 未知字段（如误写 `raw_fps: 25`）的结果 |
-|---|---|
-| recording（`RecordingConfig.from_yaml` 末尾裸 `cls(**raw)`，不在 try 内） | `TypeError`，启动即崩 |
-| client / stream / alarm / cleanup（`**dict` 构造包在 `try` 里） | 记一条 ERROR，**整份回退默认值**，进程照常起 |
-| health_monitor（按键 `.get`）、inference（按键取段） | 忽略 |
+- Settings 的 `raw_fps` 控制解码输出，`inference_decimation` 控制抽帧，有效检测率由两者相除。缓冲和 HLS 切段以秒配置，raw／processed 缓冲及切段按解码帧率换算，待推理缓冲按检测帧率换算。[会话缓冲配置](../../app/services/session/config.py) · [会话通道](../../app/services/session/topics.py)
+- `model_input_fps` 等入模参数随训练物料确定。在线降采样的目标帧率须与训练一致且不超过检测率。改抽帧倍率时一起核对模型输入要求和按帧计的业务阈值。[在线模型基类](../../app/services/inference/online/temporal/operator.py) · [检测标准](BUSINESS_DETECTION_STANDARDS.md)
+- HLS 编码帧率与模型重采样以真实帧时间戳为依据，断流缺口也影响媒体时间与墙钟时间的映射。[编码实现](../../app/storage/hls/_encode.py) · [重采样](../../app/services/inference/resample.py) · [HLS 时间轴](DESIGN_HLS_TIMELINE.md)
 
-其余 loader 靠 yaml 由 git 跟踪、部署整仓覆盖来保持干净。
+## 容量与超时需要联动
 
-## settings 其它关键项
+- 启动内存预算同时考虑规划路数、帧尺寸、缓冲长度、录制队列字节上限和进程基线。渲染槽位也随规划路数计算。调录制队列、会话缓存或尺寸时一起复核预算，规划路数不限制实际接入数量。[预算检查](../../app/main.py) · [架构概览](ARCHITECTURE_OVERVIEW.md)
+- `rtsp_read_timeout_s` 影响 decoder 判死时机，健康检查的 `cleanup_timeout` 从最后一帧开始计时。以约两倍读取超时估算判死耗时，用清理上限减去这段时间才是重连预算。预算不足时健康检查会告警。[流服务](SERVICE_STREAM.md) · [健康检查](SERVICE_HEALTH_MONITOR.md)
+- 在线 GPU 检测和离线作业继承 Settings 的 CUDA 可见设备配置。共用 GPU 时同时考虑推理和离线特征提取的负载。[推理服务](SERVICE_INFERENCE.md) · [推理配置](../../config/inference_config.yaml)
 
-- **`rtsp_read_timeout_s = 2.5`**：转成微秒喂 decoder ffmpeg 的 `-timeout`。存的是 flag 原值，实际断流判死延迟约为
-  `2×` 本值（ffmpeg 行为，可能随版本变）。它与 health_monitor 的 `cleanup_timeout` 串联：判死占掉过多预算时
-  `HealthMonitorWorker.start()` 只告警、不纠正。见 [SERVICE_STREAM.md](SERVICE_STREAM.md) / [SERVICE_HEALTH_MONITOR.md](SERVICE_HEALTH_MONITOR.md)。
-- **`storage_base_dir` / `config_dir`**：相对路径一律以项目根为基解析，与进程 cwd 无关。存储根的唯一来源是
-  `storage_base_dir`（env `CLEANSIGHT_STORAGE_DIR`），各方都读它、不互相灌值。七个服务 loader
-  （`app/services/{client,inference,recording,stream,alarm}/config.py`、`app/daemons/{health_monitor,cleanup}/config.py`）
-  一律 `settings.config_dir / "xxx.yaml"`；唯一例外是 `app/services/algorithm/colorstrip/config.py` 读同目录 `params.yaml`。
-- **媒体 token**：`media_token_secret`（空则首次使用时随机生成）、`media_token_ttl = 1800`。
+## 服务 YAML 入口
 
-## 容量与进程数（15 路规划）
-
-| settings 项 | 默认 | env | 用途 |
-|---|---|---|---|
-| `capacity_planned_streams` | 15 | `CLEANSIGHT_CAPACITY_PLANNED_STREAMS` | 启动内存自检的规划路数；也定渲染槽位数 `max(32, 2×N)` |
-| `memory_baseline_mb` | 6144 | `CLEANSIGHT_MEMORY_BASELINE_MB` | 帧缓存之外的进程基线（估计值，待 15 路压测按实测回填） |
-| `memory_check_enforce` | true | `CLEANSIGHT_MEMORY_CHECK_ENFORCE` | false = 超预算只告警不拒绝启动（内存 < 32GB 的测试机用） |
-| `viz_processes` | 2 | `CLEANSIGHT_VIZ_PROCESSES` | 渲染子进程数；0 = 在 viz 线程内渲染 |
-| `cuda_device` | `"0"` | `CLEANSIGHT_CUDA_DEVICE` | 在线推理子进程与离线作业子进程共用的那张卡；`""` = 都看不到 GPU |
-
-自检公式与行为见 [ARCHITECTURE_OVERVIEW.md](ARCHITECTURE_OVERVIEW.md)；另一项输入是 `recording_config.yaml` 的 `queue_max_mb`。
-
-## 环境文件与必填项
-
-- 固定读取 config/settings.yaml，不选择环境角色，不加载旧 .env*。文件值以 setdefault 注入 CLEANSIGHT_*，已有进程变量优先。
-- **必填六项**（`db_host` / `db_port` / `db_name` / `db_user` / `db_password` / `alarm_report_url`）没有默认值：
-  首次获取共享 settings 时校验，缺任一项即抛 ValidationError，与 strict 无关。strict 开启额外必需值检查，不再有 dev 绕过。
-  空字符串加载限制及导入 schema 的行为见 SERVICE_SETTINGS.md。
-
-## 端口由 Settings 统一提供
-
-HTTP 与 MediaMTX 端口来自 Settings，YAML 和进程变量遵从同一覆盖顺序。启动脚本只运行 app.main；
-app/daemons/mediamtx/worker.py 将内部 RTSP／RTP／RTCP 地址通过 MTX_* 传给子进程，不向 shell 导出桥接变量。
-端口范围、冲突检查与默认值见 SERVICE_SETTINGS.md。
-
-## YAML 配置
-
-| 文件 | 内容 |
-|------|------|
-| `config/inference_config.yaml` | 每个 stage 的 `detectors[]` / `rules[]`（Operator，含 `subscribes`、`params.window_seconds` / `model_input_fps`）/ `offline`，顶层 `batch_size`。权重路径写 `${CLEANSIGHT_MODEL_PATH:./app/data}/…`（`config.py::_expand_env_vars` 展开）：在线权重是扁平 `.pt` 文件，离线物料是目录。detector 导入或构造失败、operator 类导入失败、rule 缺 `class` / `subscribes` → 后端启动失败；operator 在每次 `start_workflow` 才 `cls(**kwargs)` 构造（`online/service.py`），参数错（如 `model_input_fps` 越界）只让该次 `/api/start` 回滚报错 |
-| `config/stream_config.yaml` | `decoder:` 段：`default_width` / `default_height`、`pix_fmt`、`backpressure_ratio`；不含 fps（读帧按整帧 `readinto`，没有读块大小项） |
-| `config/client_config.yaml` | `frame:` 段 resize 宽高；stage 不在此（由 `start_run` 按 `current_step` 传给 CQ） |
-| `config/recording_config.yaml` | `queue_size`、`queue_max_mb`（段队列在途字节上限，8192）、`sweep_interval_seconds`；没有 `workers`（段写恒单消费线程，配多了不报错、只让段间 tfdt 碰撞），不配任何时长或帧率 |
-| `config/persistence_config.yaml` | 分段读：`storage:` → `daemons/cleanup/config.py::CleanupConfig`（`enable_cleanup` / `cleanup_days` / `cleanup_interval_seconds`）；`alarm:` → `services/alarm/config.py::AlarmServiceConfig`（`workers` / `queue_size`）。告警重试参数写死在 `alarm_worker.py` |
-| `config/health_monitor_config.yaml` | `monitor:` 段：`check_interval` 1.0、`heartbeat_timeout` 5.0、`reconnect_interval` 5.0、`cleanup_timeout` 20.0、`orphan_timeout` 30.0、`task_max_duration` 1800.0 |
-| `config/logging.json` | 日志 dictConfig，见下 |
-| `app/services/algorithm/colorstrip/params.yaml` | 比色阈值、`max_image_bytes`、`default_profile`；随算法包走、不经 `config_dir`，现场调参只能改包内文件。见 [SERVICE_ALGORITHM.md](SERVICE_ALGORITHM.md) |
-
-### offline 段：非空即启用，`class` 必填，无兜底
-
-- 每个 stage 的 `offline` 形状只有 `{class, params}`：空块 / 缺省 = 该 stage 不可跑离线；非空时 `class` 为全限定类路径、
-  必须可导入，构造参数全部来自 `params`（`cls(**params)`），产出的 `TemporalSegment.producer` = 类名。
-- 可跑校验只有 `InferenceConfig.require_offline(step_id)`：step 未定义或 `offline` 为空 → `ValidationError`。
-  admin 提交（400）与 Runner 运行（CLI 退出码 1）共用。
-- 在线进程从不实例化 `offline` 块的类：类路径错、权重缺失只在离线作业里暴露（该作业 failed）。
-- 当前：step `"1"`（LEAK）`offline: {}`；step `"2"`（CLEAN）为 `CleanMSTCN2RoleEmbedSegmenter`，`params` =
-  `model_dir: …/clean-offline-mstcn2-role-embed`、`backbone_dir: …/backbones/dinov2_vits14`、`device: cuda`、
-  `max_crops_per_s: 150`、`max_duration_s: 900`（含义见 [SERVICE_INFERENCE.md](SERVICE_INFERENCE.md)）。
-- 换 `class` 须同时换 `params`（物料与特征 recipe 一一对应）。每个历史策略包的 `segmenter.py` docstring 给出可直接粘贴的
-  块格式 YAML 片段（`tests/test_offline_impl_catalog.py` 保证它合法、能装配、`model_dir` 名 = `clean-offline-<模型>`）。
-  不要写成 `params: {model_dir: ${…}}` 流式写法：`${…}` 的花括号会让 YAML 解析失败。
-- **离线物料一个模型一个目录** `${CLEANSIGHT_MODEL_PATH:./app/data}/clean-offline-<模型>/`，目录内文件名由策略类写死；
-  共享骨干放 `app/data/backbones/<名>/`。核对当前激活策略的物料：`python -m app.services.inference.offline.cli materials`
-  （缺失退出码 1）；后端启动时离线作业服务也会预检并逐条 WARNING。
-
-```text
-app/data/
-  clean-offline-mstcn2-role-embed/{temporal.pt, hand_state.npz}   默认
-  backbones/dinov2_vits14/                                        DINOv2 hub 代码 + 权重
-  clean-offline-mstcn2-bundle/model.pt
-  clean-offline-gru-nodep/model.pt                                上一版默认
-  clean-offline-{mstcn-bilstm,asformer,bigru}/model.pt
-```
-
-- 在线权重（`clean-large-best.pt` 等）仍是扁平文件，各自被替换时再按目录规范放。`.gitignore` 忽略 `app/data/*/`。
-- 物料目录与骨干代码尚未进 `/deploy` 分发流程（待补）：新机器缺物料时离线作业失败，不影响在线。
-
-## Gateway 配置
-
-FastAPI Gateway（`app/gateway.py`）的可部署配置来自 Settings，路径分类由网关代码维护：
-
-- 开关与白名单：`gateway_enabled`、`gateway_allowed_ips`（逗号分隔，空 = 不限制）
-- 普通档：`gateway_rate_limit` / `gateway_rate_window`，持续超限升级封禁 `gateway_rate_ban_threshold` / `gateway_rate_ban_window`
-- 宽松档：代码内 _RELAXED_PREFIXES + 可配置的 gateway_relaxed_rate_limit
-- 绕过档：代码内 _BYPASS_PREFIXES（/media）
-- 反扫描：`gateway_scan_threshold` / `gateway_scan_window` / `gateway_ban_duration`
-
-HTTP／RTSP 共用白名单、窗口与升级封禁参数，各自计数。RTSP 使用 rtsp_rate_limit，配置由 daemon 从 Settings 解析；
-旧 GATEWAY_* 和独立 INI 不再加载。字段完整说明见 SERVICE_SETTINGS.md。
-
-## Lab 配置
-
-- 静态 Settings：label_studio_token（页面不可见）、label_studio_url／label_studio_default_project_id（页面配置回退值）、lab_export_temp_dir。
-  编码 preset、单段／总时长／数量上限收回 app/services/lab/service.py 内部常量，不再接受运行配置覆盖。
-- 运行时配置（`app/services/lab/runtime_config.py`，不是 `config.py`）：Label Studio URL、默认 project_id、任务列表
-  数据源（`db` / `storage`）。持久化在 `{storage_base_dir}/lab_runtime_config.json`，文件存在用文件值、否则回退 env；
-  改完即时生效、重启保留；读写经模块锁。
+- [推理](../../config/inference_config.yaml)按 step 选择 detector、在线规则、离线分割与合规规则。切换离线策略时一起替换 `class` 和 `params`，核对硬件、权重和规则所需的概率类别。物料从配置的模型根解析，清单由[离线 CLI](../../app/services/inference/offline/cli.py)查询。
+- [拉流](../../config/stream_config.yaml)定义解码尺寸等参数。[会话](../../config/client_config.yaml)沿用文件名 `client_config.yaml`，由 [session loader](../../app/services/session/config.py) 读取，用于会话帧尺寸配置。
+- [录制](../../config/recording_config.yaml)配置队列与巡扫周期，段长由 Settings 派生。[持久化](../../config/persistence_config.yaml)分开配置告警队列和过期清理。[健康检查](../../config/health_monitor_config.yaml)配置重连与清理。
+- [Gateway](SERVICE_GATEWAY_MEDIAMTX.md) 的部署开关、白名单和配额来自 Settings。HTTP 与 RTSP 分别计数，HTTP 路由分档在[网关源码](../../app/gateway.py)。
 
 ## 日志配置
 
-- config/logging.json 通过 app/main.py 的 uvicorn.run(log_config=...) 加载，启动脚本不再维护独立日志参数。
-- 内容：console handler（`colorlog.ColoredFormatter`）+ `file_info` / `file_warning` / `file_error` 三个
-  `ConcurrentTimedRotatingFileHandler`（按级别分文件、按时间轮转）；root level `INFO`。
-- `CLEANSIGHT_LOG_LEVEL`（`settings.log_level`，默认 `INFO`）在 `app/main.py` lifespan 开头设置 root logger 级别，
-  覆盖 `logging.json` 的 root level。
-- 日志编码规范见 [DEVELOPMENT.md §4](../DEVELOPMENT.md)。
-
-## 单例何时读 yaml
-
-`client_service` / `stream_service` / `cleanup_worker` 在 import 期、`recording_service` / `alarm_service` 在构造期读 yaml；
-其余单例推迟到 `start()` 或首次使用。完整表见 [ARCHITECTURE_PACKAGE_LAYERS.md](ARCHITECTURE_PACKAGE_LAYERS.md)
-「单例构造」一节。
-
-## 代码来源
-
-- `app/settings.py`（真旋钮、路径派生、YAML 加载、必需值校验与共享实例）
-- `start_backend.sh` / `start_backend.ps1`、`config/settings.example.yaml`
-- `app/main.py`（`log_level` 设 root 级别、`uvicorn.run(log_config=...)`）
-- `app/services/{client,stream,recording,alarm,inference}/config.py`、`app/daemons/{cleanup,health_monitor}/config.py`
-- `app/services/inference/stage_factory.py`（`create_offline_segmenter`）、`app/services/inference/online/temporal/operator.py`、`app/services/inference/offline/{materials,cli}.py`、`app/services/inference/offline/impl/clean_*/`
-- `app/storage/hls/_encode.py`（`effective_fps`）、`app/services/lab/runtime_config.py`、`app/services/algorithm/colorstrip/config.py`
-- `config/*.yaml`、`config/logging.json`
+[日志配置](../../config/logging.json)由 [应用入口](../../app/main.py) 传给 Uvicorn，应用 lifespan 用 Settings 的 `log_level` 覆盖 root 级别。

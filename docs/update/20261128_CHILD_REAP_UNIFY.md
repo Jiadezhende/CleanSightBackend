@@ -1,7 +1,7 @@
 # 子进程收尸收敛为共享 `kill_process_group`
 
 > **变更状态**：生效中（2026-11-28）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_INFERENCE.md](../kb/SERVICE_INFERENCE.md)、[DESIGN_CONCURRENCY_AND_QUEUES.md](../kb/DESIGN_CONCURRENCY_AND_QUEUES.md)（2026-11-29）
 
 ## 概述
 
