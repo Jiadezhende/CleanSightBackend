@@ -1,4 +1,4 @@
-> 更新时间：2026-09-30
+> 更新时间：2026-11-29
 > 依据来源：代码分析
 > 可信级别：以当前仓库代码、配置、测试为准；旧 docs 仅作待核验参考
 
@@ -35,16 +35,16 @@ DB 告警没有 run 维度，靠 run 存续区间归属。同 step 重跑后旧 
 
 ## Lab 送标：从 raw 轨裁媒体区间，逐段推给 Label Studio
 
-操作员在工作台（`/ui-f3m8/lab/`）从任务列表选定一个 run（列表给出每个 step 的 `run_id`，后续请求带上即锁定），在 raw 轨上选多个不重叠的媒体区间提交；后端换算墙钟、用 ffmpeg 裁成 mp4，逐段上传 Label Studio。admin 页离线 tab 复用 Lab 的任务列表与 `/label-probs`。
+操作员在控制台回放工作台选定一个 run，在 raw 轨上选取互不重叠的媒体区间。后端把区间换成墙钟，裁成 mp4 并逐段上传 Label Studio。页面入口与双轨回放见 [ARCHITECTURE_CONSOLE.md](ARCHITECTURE_CONSOLE.md)。
 
 - 只裁 raw 轨：标注要原始画面。processed 可切换查看，但不可打点。
 - 跨越真实录制停顿（相邻段墙钟间隙 > 0.5 s）的区间拒裁（`range_gap`）。
-- 单段时长、单次总时长、单次 clip 数各有上限（`settings.lab_export_max_*`）。
+- 单段时长、单次总时长、单次 clip 数各有上限（`app/services/lab/service.py` 的 `submit_limits()`）。
 - 单段失败不影响其他段：HTTP 仍 200，每段带 `success` / `error_code` 与墙钟区间。
 - clip 不带元数据（LS 忽略 multipart 非文件字段），素材侧溯源只剩文件名里的墙钟区间。后端职责止于推 clip，不负责导出标注或转训练集。
 - LS url 与默认 project_id 可在页面改并持久化；token 只来自 env。
-- 任务列表可切 `task_source=storage`，完全不碰业务库，DB 故障时送标不受牵连。
-- `/label-probs` 返回离线分割模型的逐帧类别概率（媒体刻度），只供可视化，不参与任何判断。
+- 任务列表可设 `task_source=storage`。选择 `db` 时先查磁盘候选，平台库不可用时退回磁盘列表。
+- `/label-probs` 返回离线分割模型的逐帧类别概率（媒体刻度），供工作台绘图；离线规则从同一 run 的落盘概率读取。
 
 ## 代码来源
 

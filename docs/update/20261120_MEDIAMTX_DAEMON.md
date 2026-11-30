@@ -1,7 +1,7 @@
 # 统一 YAML 运行配置、增加 run 技能并迁入 MediaMTX daemon
 
 > **变更状态**：生效中（2026-11-20）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_GATEWAY_MEDIAMTX.md](../kb/SERVICE_GATEWAY_MEDIAMTX.md)、[ARCHITECTURE_OVERVIEW.md](../kb/ARCHITECTURE_OVERVIEW.md)、[SERVICE_CONFIG.md](../kb/SERVICE_CONFIG.md)（2026-11-29）
 
 ## 概述
 

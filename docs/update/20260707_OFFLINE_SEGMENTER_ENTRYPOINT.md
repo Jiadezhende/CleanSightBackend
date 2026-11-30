@@ -3,7 +3,7 @@
 > **变更状态**：生效中（2026-07-07）　<!-- 离线链路开发第一步；框架 + 占位策略已可端到端跑，真实模型与调度层后续接 -->
 > **知识库**：已沉淀 → [kb/ARCHITECTURE_DATA_FLOW.md](../kb/ARCHITECTURE_DATA_FLOW.md)(2026-07-21)
 >
-> 相关真源：[kb/ARCHITECTURE_DATA_FLOW.md](../kb/ARCHITECTURE_DATA_FLOW.md)（`FeatureStore.load → OfflineSegmenter → FactLedger` 链路定名）、[kb/DESIGN_EXTENDING_DETECTION.md](../kb/DESIGN_EXTENDING_DETECTION.md)（「加一子类 + YAML 一行」扩展范式）。
+> 相关真源：[kb/ARCHITECTURE_DATA_FLOW.md](../kb/ARCHITECTURE_DATA_FLOW.md)（`FeatureStore.load → OfflineSegmenter → FactLedger` 链路定名）、[kb/DESIGN_EXTENSION_POINTS.md](../kb/DESIGN_EXTENSION_POINTS.md)（「加一子类 + YAML 一行」扩展范式）。
 > 承接：建立在 [20260628_OFFLINE_PIPELINE_PHASE1_PROPOSAL.md](20260628_OFFLINE_PIPELINE_PHASE1_PROPOSAL.md) 提案之上，并按开发期实际需求把范围收敛为「先出一个干净的离线推理入口」，把排队/自动调度显式推后（见文末后续计划）。
 
 ## 概述

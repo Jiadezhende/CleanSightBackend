@@ -1,98 +1,47 @@
-> 更新时间：2026-10-17
+> 更新时间：2026-11-29
 > 依据来源：代码分析
-> 可信级别：以当前仓库代码、配置、测试为准；旧 docs 仅作待核验参考
+> 可信级别：以当前仓库代码、配置、测试为准
 
 # 检测标准
 
-本文件记录当前代码实际执行的检测标准、阈值与可调位置。调标准优先改 `config/inference_config.yaml` 或对应 Operator，并补测试。服务内部实现见 [SERVICE_INFERENCE.md](SERVICE_INFERENCE.md)。
+本文件记录各阶段的判定对象、证据要求与阈值单位。随仓阈值以 [推理配置](../../config/inference_config.yaml) 为准，模型和规则接入见 [推理服务](SERVICE_INFERENCE.md)。
 
-## 只有配置过的 step 能跑，未配置按参数错误处理
+## 只有已配置的 step 能运行相应检测
 
-stage 主键 = step_id 字符串，`resolve_stage` 恒等路由、无兜底 stage。当前只有 `"1"`（LEAK）与 `"2"`（CLEAN）。
+`step_id` 对应同名的 stage。随仓配置为 step 1 `LEAK` 和 step 2 `CLEAN`。离线分析需要该 stage 独立配置 `offline`，当前仅 `CLEAN` 启用。[推理配置](../../config/inference_config.yaml) · [在线路由](../../app/services/inference/online/service.py) · [离线校验](../../app/services/inference/config.py)
 
-- `/api/start`：`current_step` 非数字、YAML 未定义、或定义了但无 detector → 400，在动旧 run 之前判，旧 run 不受影响。
-- 离线提交（admin 作业 / CLI）：step 未定义或 `offline` 为空 → 400 / CLI 退出码 1。
-- 运行时推理失败不切 stage：逐帧降级为空结果（画面照常、没框），降级帧不写入 `detections.jsonl`。
+## LEAK 的气泡实时告警与弯折结算告警
 
-## LEAK（stage "1"）：气泡实时告警 + 弯折结算告警
+- **漏气**根据跟踪到的新气泡判断。出生率等于窗口内新增气泡总数除以帧数，单位是每帧。随仓窗口为 3 s，首次高于 0.5 时触发实时 `BUBBLE` 告警，回到阈值或以下后可再次触发。[漏气规则](../../app/services/inference/online/temporal/impl/bubble.py)
+- **弯折**累计从伸直变成弯曲的动作。连续 5 帧满足条件才切换状态，进度实时展示。run 结束时累计少于 4 次会触发 `BENDING` 结算告警。[弯折规则](../../app/services/inference/online/temporal/impl/bending.py) · [结束编排](../../app/services/run_control/service.py)
+- 气泡出生率按检测帧归一化，弯折去抖也按检测帧数计算。调整 `raw_fps` 或 `inference_decimation` 后应重新评估两条规则对应的物理速率和持续时间。[帧率来源](../../app/settings.py) · [配置说明](SERVICE_CONFIG.md)
 
-| 检测点 | Detector（流） | 规则 | 告警 | 阈值（YAML `params`） |
-|--------|----------------|------|------|------------------------|
-| 漏气 | `BubbleDetector`（`bubble`，`bubble-best.pt`） | `bubble_leak` → `BubbleOperator`，`realtime: true` | 实时，`high`，metric `BUBBLE` | `window_seconds: 3.0`、`birth_rate_threshold: 0.5` |
-| 弯折 | `BendingDetector`（`bending`，`bend-best.pt`） | `bending_check` → `BendingOperator`，`realtime: false` | 结算，`warning`，metric `BENDING` | `debounce_frames: 5`、`required_bend_actions: 4` |
+## CLEAN 在线给动作提示，离线给合规判断
 
-两个 detector 都是 `conf_threshold: 0.1`、`iou_threshold: 0.45`。
+### 在线动作识别只提供叠字
 
-### 漏气：新气泡出生率超阈值即告警，上升沿触发
+两个检测流分别覆盖手和镜体等大目标、注射器和镜头端等小目标。`clean_monitor` 订阅两流并输出动作叠字，当前没有在线 CLEAN 合规告警。词表和入模帧率须与训练一致。改变部署检测帧率时也要确认模型需要的采样密度还能满足。[推理配置](../../config/inference_config.yaml) · [在线动作规则](../../app/services/inference/online/temporal/impl/clean.py)
 
-```text
-每个新帧 → ByteTrack 跟踪 → 本帧新出现的 track_id 数 new_count（与 seen_ids 比对）
-birth_rate = 窗口内 new_count 之和 / 窗口内帧数          （窗口 = window_seconds）
-birth_rate > birth_rate_threshold 且未锁存 → 告警「持续产生新气泡…疑似漏气」，锁存
-回落到阈值以下 → 解除锁存；超阈值期间叠字显示 birth_rate，正常时无叠字
-```
+### 离线分割为合规规则提供原始概率
 
-- 无结算告警，`finalize()` 返回空。
-- ByteTrack 参数（`track_high_thresh` 等）与 `frame_rate=10` 写死在 `online/temporal/impl/bubble.py::_BYTETRACK_ARGS`，不在 YAML。
+操作员结束 run 后可提交离线分析。默认分割器输出 idle、灌注、长刷插入、长刷拔出和短刷清洁的逐帧概率。动作段用于回看，规则证据保留原始逐帧概率。换模型时同时改 `stages."2".offline` 的 `class` 和 `params`，核对 `compliance.groups` 引用的动作类别依然可用。[推理配置](../../config/inference_config.yaml) · [离线分析](SERVICE_INFERENCE.md)
 
-### 弯折：累计 STRAIGHT→BENT 次数不足则结算告警
+### 只有疑似违规生成离线告警
 
-```text
-每个新帧：有 class_name == "bent" 的框？
-  STRAIGHT 下连续 debounce_frames 帧 bent → 切 BENT，bend_actions += 1
-  BENT 下连续 debounce_frames 帧无 bent → 切回 STRAIGHT
-实时：bend_actions > 0 时叠字「弯曲动作 N/required」，不上报告警
-结算：bend_actions < required_bend_actions → warning「弯曲动作不足」
-```
+证据来自同一次 run 的 `label_probs.npz` 和 `detections.jsonl`。按动作组平滑逐帧概率，结合镜体检出可见性、概率下限和帧间时长积分。帧间时长有上限，避免把断档计成长动作。长刷完整插入加拔出算一次。规则输出通过、疑似或不确定。证据不足或落在判定边界时应保留不确定结果。[证据构建](../../app/services/inference/offline/compliance/evidence.py) · [规则实现](../../app/services/inference/offline/compliance/rules.py)
 
-结算在 run 拆除时触发一次：`/api/terminate`、换 step 或 URL 重启、健康检查清理、进程停机都经 `stop_run`。
+下面是 `stages."2".compliance` 的随仓配置，数值是待在已标注 run 上校准的初值。可见率指相关区间的可见时长占比。
 
-### 阈值以「帧」计，改检测帧率会改变标准的含义
+| 规则 | 当前随仓口径 |
+| --- | --- |
+| 短刷时长 | 严格口径达到 10 s 即通过。宽松口径仍不足 10 s 且覆盖可见率至少 0.6 时判疑似。 |
+| 长刷次数 | 严格口径达到 4 次往返即通过。宽松口径仍不足 4 次且覆盖可见率至少 0.6 时判疑似。 |
+| 刷洗顺序 | 比较短刷累计证据 90% 和长刷 10% 的时刻。两组均须达到 2 s 证据，短刷时刻比长刷时刻晚超过 3 s 时判疑似。 |
+| 灌注缺失 | 灌注证据达到 5 s 即通过。证据不超过 1 s 且覆盖可见率至少 0.6 时判疑似。 |
+| 灌注后等待 | 从灌注结束到随后首个刷洗开始，目标至少 15 s。疑似需偏长口径仍不足 15 s 且等待区间可见率至少 0.8。 |
 
-`birth_rate` 的分母是窗口内帧数，`debounce_frames` 是连续帧数，二者都随检测帧率 `inference_fps`（`app/settings.py` 的 `raw_fps / inference_decimation`）变化。调 `inference_decimation` 后须重新评估这两个阈值，代码不会报错。
+疑似结果按 run 写入 `alarms.jsonl` 供工作台回看。业务平台接收的是在线告警。校准时可用[离线 CLI](../../app/services/inference/offline/cli.py) 的 `check --dry-run` 对已有 run 重跑判定并保留产物。[合规配置](../../config/inference_config.yaml) · [核对与写入](../../app/services/inference/offline/compliance/checker.py) · [在线告警](SERVICE_ALARM.md)
 
-## CLEAN（stage "2"）：只识别动作，不判合规、不产告警
+## 试纸比色独立判定
 
-两个 detector 按目标尺寸分组，`conf_threshold: 0.25`：
-
-- `clean_large`（`CleanLargeDetector`，`clean-large-best.pt`）：手、scope_control_body、scope_mid_section。
-- `clean_small`（`CleanSmallDetector`，`clean-small-best.pt`）：syringe、air_gun、scope_distal_end。
-
-### 在线动作识别 `clean_monitor`：只出叠字
-
-`CleanOperator`（订阅两流，`realtime: true`）用 `gru-final.pt` 对最近 `window_seconds: 10.0` 的帧窗做动作分类，叠字 `Action: <label>`，不产告警。类别：idle / air_injection / flush / long_brush_insert / long_brush_withdraw。
-
-- `model_input_fps: 7.5` 必须等于训练帧率：配错不报错、静默误分类；高于 `inference_fps` 时每次 `/api/start` 都会失败。
-- `objects` 词表数量决定模型输入维度（每物体 6 维），须与训练一致。
-- 两个流名不在 `AlarmMetric` 里，`realtime: true` 对 `signals_10s` 实际无效。
-
-### 离线动作分割：手动提交，结果只供回看
-
-默认 `CleanMSTCN2RoleEmbedSegmenter`（mstcn2-role-embed：检测框 + 手部裁剪过 DINOv2 与手部状态分类器 → 106 维特征 → MS-TCN2，物料目录 `clean-offline-mstcn2-role-embed`）。run 结束后经 admin「运行离线推理」手动提交（自动触发未实现），逐帧分为 6 类（idle / water_injection / flush / long_brush_insert / long_brush_withdraw / short_brush_cleaning），idle 为背景不成段，短于 20 帧（15fps 下 1.33 s）的段并入相邻较长段。结果写 `temporal.jsonl` 与逐帧概率 `label_probs.npz`，不判合规、不产告警、不入库。
-
-- **要 raw 录像**：每只手按检测框从 raw 轨裁剪，raw 录像缺任何一帧有手的画面即整次失败（不跳手）；只接受 640×480。
-- **只看前 15 分钟**：`max_duration_s: 900`，从首个检测帧起截断，之后的动作不出分段（超长 step 后段的漏步 / 乱序看不到）；需要时调大或配 `null`。
-- **检测帧率低于 15fps 只告警、照常推理**：模型窗口按 15fps 标定，真实欠采样时结果会偏，需先查在线推理掉帧。
-- 交付包主指标（insert / withdraw 段级 F1@0.25 均值，后处理 pp20）79.8，上一版基准 70.7；上线的是折权重 fold0-seed42（只见过 4/5 训练视频），实际效果可能略低，全量重训版待训练侧交付。
-
-可调位置：`stages."2".offline`。换 `class` 须同时换 `params`，历史策略（`CleanGRUNodepSegmenter` 上一版默认、`CleanMSTCN2BundleSegmenter` 等）可粘贴的 YAML 片段在各策略包 `segmenter.py` 的 docstring；DINOv2 限速 `max_crops_per_s`（默认 150，与在线 YOLO 共卡时让出算力）。策略细节见 [SERVICE_INFERENCE.md](SERVICE_INFERENCE.md)。
-
-## 试纸比色：独立图片判定，不走 stage 路由
-
-`POST /algorithm/colorstrip`，与 LEAK / CLEAN 无关。同一张图里以瓶身色卡 2000 刻度块为参考下限，试纸 L\* 更低（更深）即合格；待测试纸条数须等于 `spec.expected_strips`（当前 1），否则拒判（`ok=False`，≠ 不合格）。阈值在 `app/services/algorithm/colorstrip/params.yaml`，调档规则与验收工装见 [SERVICE_ALGORITHM.md](SERVICE_ALGORITHM.md)。
-
-## 告警去重：同一 run 内同 metric 同 mode 5 秒只放行一次
-
-实时与结算告警都经 `ClientQueues.append_alarm_record_with_gate()`：闸门表挂在单个 CQ（即单个 run）上，键为 `metric:mode`，固定 5 秒冷却。编排在 `online/temporal/alarm_sink.persist_alarms`，细节见 [SERVICE_ALARM.md](SERVICE_ALARM.md)。
-
-## 代码来源
-
-- `config/inference_config.yaml`
-- `app/services/inference/online/service.py`（`resolve_stage`）、`app/services/inference/config.py`（`require_offline`）
-- `app/services/inference/online/detection/impl/{bubble,bending,clean}.py`
-- `app/services/inference/online/temporal/impl/{bubble,bending,clean}.py`
-- `app/services/inference/offline/impl/clean_mstcn2_role_embed/`（默认离线策略）、`offline/impl/clean_*/`
-- `app/services/inference/stage_factory.py`（`build_task_metric_map`）
-- `app/services/inference/online/temporal/alarm_sink.py`、`app/services/client/queues.py`
-- `app/services/algorithm/colorstrip/{grader.py,params.yaml}`
-- `tests/test_alarm_increment.py`、`tests/test_inference_stage_routing.py`
+试纸和完整参考色卡同图时，试纸 L\* 小于 2000 刻度块的 L\* 判为合格。色卡或试纸不满足识别条件时结果为「无法判定」，应反馈补拍提示。适用范围、调档与验收见 [算法服务](SERVICE_ALGORITHM.md)。[判定实现](../../app/services/algorithm/colorstrip/grader.py) · [比色参数](../../app/services/algorithm/colorstrip/params.yaml)

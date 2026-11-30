@@ -1,7 +1,7 @@
 # stream 重启流加乐观核对：停旧 decoder 期间槽位被改过即放弃
 
 > **变更状态**：生效中（2026-10-24）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_STREAM.md](../kb/SERVICE_STREAM.md)、[SERVICE_RUN_CONTROL.md](../kb/SERVICE_RUN_CONTROL.md)（2026-11-29）
 
 ## 概述
 

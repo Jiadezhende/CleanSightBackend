@@ -1,7 +1,7 @@
 # 待推理帧 / 原始帧 / 最新原始帧迁成 topic，抽帧计数与首帧埋点下放 decoder
 
 > **变更状态**：生效中（2026-10-24）——session/mq 重构批 5a
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_CLIENT_STATE.md](../kb/SERVICE_CLIENT_STATE.md)、[SERVICE_STREAM.md](../kb/SERVICE_STREAM.md)（2026-11-29）
 
 ## 概述
 

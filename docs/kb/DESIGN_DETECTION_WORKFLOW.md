@@ -1,15 +1,15 @@
-> 更新时间：2026-10-17
+> 更新时间：2026-11-29
 > 依据来源：代码分析
 > 可信级别：以当前仓库代码、配置、测试为准；旧 docs 仅作待核验参考
 
 # 检测链路设计
 
-本文写检测链路的总览与设计判据：流源 / 流算子怎么分、告警模式怎么选、在线还是离线。服务现状见 [SERVICE_INFERENCE.md](SERVICE_INFERENCE.md)，各检测点的标准与阈值见 [BUSINESS_DETECTION_STANDARDS.md](BUSINESS_DETECTION_STANDARDS.md)，扩展步骤见 [DESIGN_EXTENDING_DETECTION.md](DESIGN_EXTENDING_DETECTION.md)。
+本文写检测链路的总览与设计判据：流源 / 流算子怎么分、告警模式怎么选、在线还是离线。服务现状见 [SERVICE_INFERENCE.md](SERVICE_INFERENCE.md)，各检测点的标准与阈值见 [BUSINESS_DETECTION_STANDARDS.md](BUSINESS_DETECTION_STANDARDS.md)，新增检测器、离线分割器与合规规则见 [项目扩展点](DESIGN_EXTENSION_POINTS.md)。本文涉及 Operator 的部分描述现有在线链路。
 
 ## 链路总览
 
 ```text
-decoder → cq.ca_ready → StageAwareDispatcher → 推理子进程：各 Detector.infer_batch（GPU）
+decoder → Session READY → StageAwareDispatcher → 推理子进程：各 Detector.infer_batch（GPU）
   → collector 按 req_id 组装 FrameDetection → 写回口（同一对象三处投递）
       ├─ 帧窗 _slide_window → ClientTemporalActor（2Hz）→ Operator.analyze → judge
       │                          ├─ overlay 文案 → 可视化叠字
@@ -47,17 +47,17 @@ run 拆除（stop_run）→ Operator.finalize → 结算告警 → alarm_sink
 
 | 模式 | 产出方法 | 触发 | 防重 |
 |------|----------|------|------|
-| 实时 | `judge()` | Actor 每 tick 调用，条件成立的上升沿 | `_sm["alarming"]` 锁存（0→1 发，1→0 复位），再叠 CQ 的 5s 闸 |
+| 实时 | `judge()` | Actor 每 tick 调用，条件成立的上升沿 | `_sm["alarming"]` 锁存（0→1 发，1→0 复位），再叠 AlarmLedger 的 5 s 冷却 |
 | 结算 | `finalize()` | run 拆除时调用一次（`stop_run`） | 不需要 |
 
 - YAML 的 `realtime` 只决定该规则订阅的流是否进 `signals_10s` 指标映射，不决定告警模式。
 - `Alarm.metric` 由算子显式填，下游不从文案反推。
-- overlay 文案只进画面；`Alarm` 走上报并进 CQ 告警环形日志供前端轮询，不进画面。
+- overlay 文案只进画面；`Alarm` 走上报并进 每 run 告警账本供前端轮询，不进画面。
 
 ## 在线还是离线：看模型是否因果
 
 - 在线 `TemporalOperator` 只能用因果模型（只看过去帧），每 tick 基于有限窗口出结果。需要未来帧或整段特征的模型（双向 RNN、MS-TCN、整段归一化特征）走离线 `OfflineSegmenter`。
-- 离线只产分段事实与概率旁路，不判合规、不产告警；在线不写 `temporal.jsonl`。两条链共用的契约输入是 `FrameDetection`；要像素的离线策略另经 `OfflineContext` 取同一 run 的 raw 录像（帧 ts 与 detections 位级相等），不取 processed 轨（那是渲染结果）。
+- 在线与离线共享 `FrameDetection` 契约。离线分割可经 `OfflineContext` 精确匹配同 run 的 raw 帧。规则核对独立消费落盘逐帧概率与检测证据，把疑似违规交给回看界面。
 - **入模帧率是模型契约**，与检测帧率解耦：`model_input_fps` 必须等于训练帧率，入模前按帧 ts 重采样。重采样只能降采样；配错不崩、静默误分类，所以必须显式配置并在构造期校验。
 
 ## 配置错误在边界失败，不降级

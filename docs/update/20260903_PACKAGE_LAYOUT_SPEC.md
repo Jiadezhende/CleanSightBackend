@@ -271,8 +271,7 @@ pyproject），加自定义 marker 会每次跑出 unknown-marker 警告。改�
 另两条 AST 门禁（遍历 `app/` 全部 `.py` 的 import）：
 
 - `test_singleton_reference_surface` —— §6 的引用面。允许方由规则表达（`run_control.py` /
-  `routers/*` / 任意 `__init__.py`）+ 两条具名例外。它同时守住 [DEVELOPMENT.md](../DEVELOPMENT.md) §3
-  已写下但此前无人检查的"不建 service 对 service 的直接依赖"。
+  `routers/*` / 任意 `__init__.py`）+ 两条具名例外。此门禁限制服务直接依赖其他服务的单例。
 - `test_services_do_not_import_routers` —— 锁死期 1 消掉的那个真环，防回潮。
 
 一条测试顶十页文档：新增模块只要在任一包的 `__init__` 链上顶层 import L2 依赖，这条即红。

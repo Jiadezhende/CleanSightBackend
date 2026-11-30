@@ -1,7 +1,7 @@
 # stream 停流改同步：删除 stop-decoder 线程，`stop_stream` 返回即已回收 ffmpeg
 
 > **变更状态**：生效中（2026-10-24）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_STREAM.md](../kb/SERVICE_STREAM.md)、[SERVICE_RUN_CONTROL.md](../kb/SERVICE_RUN_CONTROL.md)（2026-11-29）
 
 ## 概述
 

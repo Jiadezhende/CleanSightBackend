@@ -1,7 +1,7 @@
 # 控制台第 1 批：外壳 + 任务总览上线，任务清单改为「磁盘 + 平台库」并在库不通时自动退回
 
 > **变更状态**：生效中（2026-10-25）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [ARCHITECTURE_CONSOLE.md](../kb/ARCHITECTURE_CONSOLE.md)、[SERVICE_LAB.md](../kb/SERVICE_LAB.md)（2026-11-29）
 
 ## 概述
 

@@ -1,7 +1,7 @@
 # 安装技能由 deploy 重命名为 install
 
 > **变更状态**：生效中（2026-11-20）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_CONFIG.md](../kb/SERVICE_CONFIG.md)（2026-11-29）
 
 ## 概述
 

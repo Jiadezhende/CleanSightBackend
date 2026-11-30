@@ -1,4 +1,4 @@
-> 更新时间：2026-11-20
+> 更新时间：2026-11-29
 > 依据来源：代码分析
 > 可信级别：以当前仓库代码、配置、测试为准；旧 docs 仅作待核验参考
 
@@ -42,9 +42,9 @@ HTTP GatewayMiddleware 与 RTSP TCP 代理同属后端进程，RTSP 代理和 Me
 
 - 构造不启动后台工作；后端内存预算检查后进入 daemon lifespan，先启动、最后停止。托管启动 5 秒内确认内部 RTSP 可连接，失败回滚并阻止后端就绪。
 - RTSP 每 IP 默认 30 次连接／60 秒，窗口内持续超限 5 次升级封禁；与 HTTP 独立计数。没有 HTTP 反扫描。gateway_enabled 统一控制两种协议的访问检查。
-- 非零异常退出最多重启 5 次，退避为 2、4、8、16、30 秒；意外零退出直接标记失败。最终失败关闭 RTSP 入口，保留后端及离线任务；健康接口返回 503／degraded。重试状态和故障代码见 [health API](../api/health.md)。
+- 非零异常退出最多重启 5 次，退避为 2、4、8、16、30 秒；意外零退出直接标记失败，重启期间 spawn 或就绪探测失败也会进入终态。最终失败关闭 RTSP 入口，保留后端及离线任务；健康接口返回 503／degraded。重试期间保留 RTSP 代理，健康响应包含 daemon 状态。故障代码见 [health API](../api/health.md)。
 - 停止时关闭连接并回收限流清理线程；子进程终止等待 5 秒后强制结束。起停支持重复调用。
-- auto 二进制位于 .mediamtx/；配置来自 Settings，旧 GATEWAY_*／INI 不再加载。worker 支持纯代理，但常规配置入口的空字符串限制见 SERVICE_SETTINGS.md。
+- `mediamtx_bin=auto` 对应项目 `.mediamtx/`，默认配置文件为 `config/mediamtx.yml`。worker 支持纯代理，此时 running 只表示代理已监听。空字符串的加载约束见 [SERVICE_SETTINGS.md](SERVICE_SETTINGS.md)。
 - Python 代码统一在 app/ 下，导入预算及覆盖率检查随 daemon 迁移，不再单独启动网关 Python 进程。
 
 ## MediaMTX 只开 RTSP，后端拉流绕过代理直连

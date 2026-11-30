@@ -2,7 +2,7 @@
 
 > **变更状态**：生效中（2026-11-24，当前分支）
 >
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_INFERENCE.md](../kb/SERVICE_INFERENCE.md)、[DESIGN_EXTENSION_POINTS.md](../kb/DESIGN_EXTENSION_POINTS.md)（2026-11-29）
 >
 > **后续（2026-11-28）**：执行模块同日改名为 `worker.py` / `OfflineWorker`，见 [20261124_OFFLINE_WORKER_RENAME](20261124_OFFLINE_WORKER_RENAME.md)；下文按现名写，未做项见末尾。
 

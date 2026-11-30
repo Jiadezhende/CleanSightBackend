@@ -1,4 +1,4 @@
-> 更新时间：2026-09-30
+> 更新时间：2026-11-29
 > 依据来源：代码分析
 > 可信级别：以当前仓库代码、配置、测试为准；旧 docs 仅作待核验参考
 
@@ -8,7 +8,7 @@
 [docs/api/](../api/README.md)，不在本库维护。
 
 运行键为 int `task_id`；`/api/terminate` 与 WS `/ai/video` 另兼容旧 `client_id`（= source_ip），经
-`client_service.find_by_source_ip` 解析。
+`session_service.find_by_source_ip` 解析。
 
 ## Router 归属
 
@@ -19,14 +19,12 @@
 | `/task` | `routers/task.py` | 任务消息、告警历史、大屏清单 `/task/live` / `/task/history` |
 | `/traceback` | `routers/traceback.py` | run 级 VOD playlist（GET + HEAD）+ 时间轴溯源 |
 | `/media` | `routers/media.py` | HMAC token 化的段 / init 访问，token 锁定 run |
-| `/health` | `routers/health.py` | 健康状态与监控统计（只读 `health_monitor_worker`） |
-| `/lab-f3m8` | `routers/lab.py` | 送标导出 + Label Studio、`POST /label-probs`、`GET /tasks`（带 `offline_steps`）、运行时配置 |
-| `/admin-f3m8` | `routers/admin.py` | 运维概览 / 客户端 / 指标 + 离线推理作业 |
+| `/health` | `routers/health.py` | 后端健康、MediaMTX 与健康监控状态 |
+| `/lab` | `routers/lab.py` | 送标导出 + Label Studio、`POST /label-probs`、`GET /tasks`（带 `offline_steps`）、运行时配置 |
+| `/admin` | `routers/admin.py` | 运维概览、stage 能力、离线作业与离线告警读取 |
 | `/algorithm` | `routers/algorithm.py` | 试纸比色 `POST /algorithm/colorstrip`，见 [SERVICE_ALGORITHM.md](SERVICE_ALGORITHM.md) |
 
-router 之外：`GET /metrics`（Prometheus 文本）直接定义在 `app/main.py`；静态资产单一挂载 `/ui-f3m8`
-（`StaticFiles(directory=app/static, html=True)`，目录由 `__file__` 推导）出 `/ui-f3m8/admin/`、`/ui-f3m8/lab/` 两页与
-`/ui-f3m8/vendor/`，根 `/ui-f3m8/` 返回 404。页面 API 仍在 `/admin-f3m8`、`/lab-f3m8`。唯一的 WebSocket 路由是 `/ai/video`。
+router 之外，`GET /metrics` 直接定义在 `app/main.py`。单一 `StaticFiles` 挂载 `/ui-f3m8`，提供 `/ui-f3m8/console/` 控制台和 `/ui-f3m8/vendor/` 资源，详见 [ARCHITECTURE_CONSOLE.md](ARCHITECTURE_CONSOLE.md)。视频 WebSocket 由 `/ai/video` 提供。
 
 ## router 只做装配，DB 与存储经下层查询函数
 
@@ -35,14 +33,14 @@ router 只留检查顺序、HTTP 错误映射与 DTO 组装：平台 DB 一律�
 
 | router | 平台 DB（`app/db`） | 存储（`app/storage`） | 服务 / routers.utils |
 |---|---|---|---|
-| `api.py` | `db_tasks.query_task`（无行 404、`source_ip` 空 400） | — | `run_control_service.start_run` / `stop_run`（均 `asyncio.to_thread`）；terminate 经 `client_service.get` / `find_by_source_ip` 找 CQ |
-| `task.py` | `db_alarms.query_task_alarms`；`db_tasks.query_source_ips`（history 补点位） | `runs.query_latest_by_step` + `hls.query_span`；`tasks.list_task_ids` / `latest_run_id` | `client_service`；`inference.online.naming.get_task_metric_map`（函数体内） |
+| `api.py` | `db_tasks.query_task`（无行 404、`source_ip` 空 400） | — | `run_control_service.start_run` / `stop_run`（均 `asyncio.to_thread`）；terminate 经 `session_service.get` / `find_by_source_ip` 找 session |
+| `task.py` | `db_alarms.query_task_alarms`；`db_tasks.query_source_ips`（history 补点位） | `runs.query_latest_by_step` + `hls.query_span`；`tasks.list_task_ids` / `latest_run_id` | `session_service`；`inference.online.naming.get_task_metric_map`（函数体内） |
 | `traceback.py` | `db_alarms.query_step_alarms` + `detected_at_ms`（`DatabaseError` 退化为空 events） | `hls.list_segments` / `query_has_init`（playlist）；`hls.query_span` / `query_timeline` + `runs.query_lifespan_ms`（timeline） | `resolve_run`、`MediaToken`、`services/utils` 的 `total_gap_ms` / `render_vod` |
-| `ai.py` | — | `inference.read_temporal` | `resolve_timeline`、`client_service` |
-| `lab.py` | `db_tasks.query_task_page`（db 模式任务列表） | `runs` / `hls` / `tasks`（storage 模式）、`inference.query_has_offline_results` | `services/lab/{service,runtime_config,step_exporter}`、`resolve_run` / `resolve_timeline` |
+| `ai.py` | — | `inference.read_temporal` | `resolve_timeline`、`session_service` |
+| `lab.py` | `db_tasks.query_tasks`（按磁盘候选过滤并补平台字段） | `runs` / `hls` / `tasks`（storage 模式）、`inference.query_has_offline_results` | `services/lab/{service,runtime_config,step_exporter}`、`resolve_run` / `resolve_timeline` |
 | `media.py` | — | `hls` 路径解析 | `resolve_media_run`、`MediaToken` |
-| `admin.py` | — | — | `offline_job_service`、`client_service`、`resolve_run` / `no_run` |
-| `health.py` | — | — | `health_monitor_worker`（routers → daemons 只读） |
+| `admin.py` | — | `inference.read_alarms` | `offline_job_service`、`session_service`、`resolve_run` / `resolve_timeline` |
+| `health.py` | — | — | `health_monitor_worker` 与 `mediamtx_worker`（routers → daemons 只读） |
 | `algorithm.py` | — | — | `services/algorithm/service`（base64 解码与两个具名异常 → 400 留在 router） |
 
 `app/routers/utils/` 放 ≥2 个 router 共用的 HTTP 侧工具：
@@ -54,14 +52,16 @@ router 只留检查顺序、HTTP 错误映射与 DTO 组装：平台 DB 一律�
 
 ## 离线作业提交按「400 → 404 → 409」顺序校验
 
-`routers/admin.py` 的 `POST /admin-f3m8/offline/jobs`（同步 `def`）：`offline_job_service.require_offline(step_id)`
-（未配置 400）→ `resolve_run` / `no_run`（404）→ `submit(run)`（该 run 仍是当前注册 CQ 的 run 或队满 → 409；同一 run
-在途则返回在途作业）。作业入串行队列、由 CLI 子进程执行，见 [SERVICE_INFERENCE.md](SERVICE_INFERENCE.md)。
+`routers/admin.py` 的 `POST /admin/offline/jobs`（同步 `def`）：`offline_job_service.require_offline(step_id)`
+（未配置 400）→ `resolve_run` / `no_run`（404）→ `submit(run)`（该 run 仍是当前注册 session 的 run 或队满 → 409；同一 run
+在途则返回在途作业）。作业入串行队列、由 spawn 启动的 OfflineWorker 执行，见 [SERVICE_INFERENCE.md](SERVICE_INFERENCE.md)。
+
+离线告警读取先用 `resolve_timeline` 锁定 run 与轨道，再读 `inference.read_alarms`，把带墙钟位置的告警投影到该轨媒体轴。整段判定不带跳转位置。
 
 ## 大屏清单 `/task/history` 两阶段扫描，只对最终 10 条查 DB
 
 - `/task/live`、`/task/history` 均为同步 `def`，FastAPI 丢线程池执行，磁盘扫描与 DB 查询不堵事件循环。
-- `/task/live` 迭代 `client_service.snapshot()`（COW 不可变 dict，无需加锁）。
+- `/task/live` 迭代 `session_service.snapshot()`（COW 不可变 dict，无需加锁）。
 - `/task/history`：`tasks.list_task_ids(order="recent")` 按 `latest_run_id` 粗排 → 剔除活跃 task → 逐个
   `_summarise_steps` 深扫 → 终排键 `max(steps[].run_id)`。收满 `_HISTORY_LIMIT=10` 后，下一候选的 `latest_run_id`
   已低于第 10 名即停（`_HISTORY_SCAN_CAP=30` 兜空目录）。最后对这 10 条调一次 `db_tasks.query_source_ips`，任何异常
