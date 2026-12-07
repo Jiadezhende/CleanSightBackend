@@ -69,6 +69,7 @@
 
 - **单元与组件测试**放在 `tests/`。先跑改动相关用例，提交前在 Windows 项目 `.venv` 中验证新增或修改的用例并跑全量。按改动覆盖关键失败路径，例如非法参数、旧输入、回滚或迟到写入。
 - **测试数据**优先用 [factories.py](tests/factories.py) 和 [conftest.py](tests/conftest.py) 的构造函数与 fixture。跨文件复用的替身放在 [doubles.py](tests/doubles.py)。用临时路径、合成输入和替身隔离 DB、告警上报与外部服务。真实设备或长链路由对应集成用例验证。
+- **单测配置自包含**。[conftest.py](tests/conftest.py) 在导入应用之前把六个必填配置项钉成 `.invalid` 占位值：跑 `pytest tests/` 不需要 `config/settings.yaml`，也不会连到真实库；集成测试仍按部署配置连库。
 - **Windows 兼容**。路径用 `pathlib` 与 `tmp_path`，子进程使用 `sys.executable`，多进程用例兼容 `spawn`。需要本机回环或进程间通信的用例，在允许相应能力的 Windows 环境中复跑。环境阻塞时记录受影响用例及原因。
 - **集成验证**由 `integration_tests/` 中的脚本按场景执行。先确认目标环境和所需的 RTSP、物料等资源。会写库或发告警的用例先取得授权，开发默认使用开发数据库与测试上报端点，生产资源须明确授权。运行入口见 [/run](.claude/skills/run/SKILL.md)。
 

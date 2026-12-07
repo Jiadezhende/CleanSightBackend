@@ -6,11 +6,29 @@ Hybrid 约定：
 两者同源（都指向 factories 里的纯函数），不产生第二份构造逻辑。
 """
 
-import pytest
+import os
 
-import factories
-from app.settings import settings
-from app.services.utils import task_queue
+# 单测不连任何真实库：在导入 app.* 之前，把六个无默认值的必填配置项钉成不可达占位值。
+# 取值用 RFC 2606 的 .invalid（DNS 永不解析），忘写替身的查询会立刻失败在解析上，
+# 而不是静默读写 config/settings.yaml 指向的开发/生产库。
+# 必须是覆盖（update）而非 setdefault——单测读到真实 DSN 没有意义，只会掩盖遗漏的替身。
+# 位置必须在任何 app.* import 之前：settings 是懒加载单例，首次取属性即定型，
+# 之后再改 os.environ 不会生效（见 app/settings.py get_settings）。
+# 只钉这六项：storage_dir / ffmpeg_path / gateway_* 等仍按部署配置读取，由用例按需 monkeypatch。
+os.environ.update({
+    "CLEANSIGHT_DB_HOST": "db.invalid",
+    "CLEANSIGHT_DB_PORT": "5432",
+    "CLEANSIGHT_DB_NAME": "test",
+    "CLEANSIGHT_DB_USER": "test",
+    "CLEANSIGHT_DB_PASSWORD": "test",
+    "CLEANSIGHT_ALARM_REPORT_URL": "http://alarm.invalid/report",
+})
+
+import pytest  # noqa: E402  —— 必须先钉环境变量，再导入 app.*
+
+import factories  # noqa: E402
+from app.settings import settings  # noqa: E402
+from app.services.utils import task_queue  # noqa: E402
 
 
 # ---- factory-as-fixture：返回可调用的构造器（支持 override 参数）----

@@ -127,3 +127,16 @@ def configured_ports(**overrides):
 def test_bad_ports_fail_before_start(overrides):
     with pytest.raises(ValueError):
         validate_ports(configured_ports(**overrides))
+
+
+def test_unit_tests_use_unreachable_configuration_placeholders():
+    """单测在导入应用前把六个必填项钉成 RFC 2606 的 `.invalid` 地址（见 conftest.py）。
+
+    守住两件事：干净 clone 不建 config/settings.yaml 也能跑；忘写替身的查询只会在解析上失败，
+    不会静默读写部署配置指向的真实库。
+    """
+    from app.settings import settings
+
+    assert settings.db_host.endswith(".invalid")
+    assert settings.db_name == "test"
+    assert settings.alarm_report_url.startswith("http://alarm.invalid/")
