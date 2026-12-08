@@ -1,42 +1,34 @@
-"""
-StepExporter —— 把一个 run 某轨的全部落盘段导出为单个 mp4。
+"""StepExporter —— 整轨导出的业务侧：输出位置、孤儿回收与异常翻译。
 
-输入：(run: RunIdentity, track)
-输出：单个 mp4 文件，内容 = 该 run 该轨已完成落盘的全部段按时序拼接
+    输入：(run: RunIdentity, track)
+    输出：单个 mp4 的路径，内容 = 该 run 该轨此刻已登记的全部段按时序拼接
 
 与 ClipBuilder 的分工：
-- ClipBuilder：ms 精度区间裁剪 → 必须 -ss/-to + libx264 重编码（送标用）
-- StepExporter：整段导出 → 纯 `-c copy` remux（汇报素材 / 取原片用）
 
-之所以能 `-c copy`：段落盘时已由 `app.storage.hls`（recording 写侧）转成 H.264/yuv420p/CRF23 的 fMP4
-fragment，remux 成 mp4 只是换容器——磁盘速度、零 CPU、零二次画质损失。
+    ClipBuilder   媒体区间裁剪   → HLS `export_in_range`（重编码）
+    StepExporter  整轨导出       → HLS `export`（纯 -c copy remux）
 
-实现思路（与 ClipBuilder._run_ffmpeg 同构，坑点相同）：
-1. hls.list_segments 一次拿到"有哪些段"与"各自多长"（清单是唯一真源，EXTINF 是时长真值）
-2. render_vod 拼 VOD 清单（EXT-X-MAP 引 init.mp4 + 段列表 + ENDLIST）
-3. 清单落在 `{run}/hls/`（段与 init 的所在目录），相对 URI 才解析得到它们，喂 ffmpeg HLS demuxer
-4. `-c copy -movflags +faststart` 输出到 temp_root
+媒体执行全在 `app.storage.hls._export`：源资源检查、临时清单、ffmpeg 命令、超时、产物检查
+与失败回收。本类只剩 Lab 自己的三件事：
 
-为什么不用 `-f concat`：段是 fMP4 fragment（无 moov），concat demuxer 单独 demux 时找不到
-codec init 会失败。HLS demuxer 通过 EXT-X-MAP 先吃 init.mp4 再串 fragment，才能正确还原。
+- **输出位置**：产物落在 `temp_root`，文件名带 nonce；产物归调用方（路由层）删。
+- **业务产物回收**：客户端中途断开时 Starlette 的 `BackgroundTask` 不保证跑到，靠
+  `_sweep_orphans` 按 TTL 兜底。
+- **异常翻译**：HLS 领域异常 → `StepExport*`，路由据此决定 404 / 503 / 500。
 
-为什么必须自己补 `#EXT-X-ENDLIST`：写入侧 playlist 是 LIVE 形态（不写 ENDLIST），
-ffmpeg 会当直播流只从 live edge（末尾几段）开始读，前面全丢。
-
-依赖：ffmpeg 由 settings.ffmpeg_path 提供（项目自包含 .ffmpeg/bin/，见 app/settings.py）
+为什么不复用区间导出这条路：整轨是纯换容器（段落盘时已是 H.264/yuv420p），零 CPU、零二次
+画质损失；区间导出必须 `-ss/-to + libx264` 重编码。两者的成本与产物性质不同，不合并。
 """
 
 from __future__ import annotations
 
 import logging
 import secrets
-import subprocess
 import time
 from pathlib import Path
 from typing import Optional
 
 from app.types.run import RunIdentity
-from app.services.utils.vod_playlist import VodEntry, render_vod
 from app.storage import hls
 
 logger = logging.getLogger(__name__)
@@ -48,10 +40,6 @@ logger = logging.getLogger(__name__)
 # ⚠ 这是**显式依赖**：TTL 判据是目录 mtime，谁把这个临时目录
 # 改成数字名，它就会在 cleanup_days 后被当成过期 step 整个删掉，而这边不会有任何提示。
 _ORPHAN_TTL_SECONDS = 30 * 60
-
-# ffmpeg 超时按段数估。remux 是磁盘速度（无解码编码），5s/段 是很宽的余量。
-_TIMEOUT_PER_SEGMENT_S = 5
-_TIMEOUT_FLOOR_S = 120
 
 
 class StepExportError(Exception):
@@ -69,22 +57,12 @@ class StepExportInitMissing(StepExportError):
 class StepExporter:
     """整 step 导出器。"""
 
-    def __init__(
-        self,
-        ffmpeg_bin: Optional[str] = None,
-        temp_root: Optional[Path] = None,
-    ):
+    def __init__(self, temp_root: Optional[Path] = None):
         """
         Args:
-            ffmpeg_bin: ffmpeg 可执行文件路径；默认 None = 用项目自包含的 settings.ffmpeg_path
-                （.ffmpeg/bin/，不回退 PATH），与后端 / ClipBuilder 同源。显式传参可覆写。
             temp_root: 产物输出根目录；不传则用 {storage_base_dir}/.lab_exports（与 ClipBuilder 同目录）
         """
         from app.settings import settings
-
-        if ffmpeg_bin is None:
-            ffmpeg_bin = settings.ffmpeg_path
-        self._ffmpeg = ffmpeg_bin
 
         if temp_root is None:
             temp_root = settings.storage_base_dir / ".lab_exports"
@@ -101,99 +79,32 @@ class StepExporter:
         Raises:
             StepExportNoSegments: 无段 / 段全在途
             StepExportInitMissing: step 目录缺 init.mp4
-            StepExportError: ffmpeg 失败 / 超时 / 未找到
+            StepExportError: 缺段 / ffmpeg 失败 / 超时 / 未找到 / 目标冲突
         """
         self._sweep_orphans()
 
-        # 一次读清单同时回答"有哪些段"与"各自多长"：EXTINF 是时长唯一真值（不能用文件名
-        # ts 差重推），而清单本身就是段集合——没有条目的段是在途段（编码 +
-        # 登记未完成）或登记失败的段，喂给 ffmpeg 会静默截短。
         task_id, step_id = run.task_id, run.step_id
-        segments = hls.list_segments(run, track)
-        if not segments:
-            # 文案不再分"盘上没段"与"有段没登记"两档：判据收口到清单之后，域里已经没有
-            # 第二个能回答"盘上有什么"的入口了（那正是收口的目的）。两种可能一并提示。
-            raise StepExportNoSegments(
-                f"No {track} segments for task_id={task_id}, step_id={step_id} "
-                f"(wrong track, or the first segment is still transcoding)"
-            )
-
-        init_path = hls.init_path(run, track)
-        if not init_path.exists():
-            # 与 traceback._build_vod_playlist 同一判据：缺 init = 首段仍在编码。
-            raise StepExportInitMissing(
-                f"{hls.init_name(track)} not found for task {task_id} step {step_id}. "
-                "The first segment is still transcoding; it cannot be exported yet."
-            )
-
-        # 临时清单落在 init 与段的所在目录（`{run}/hls/`），裸文件名的相对 URI 才解析得到
-        # 它们。`.export_*.m3u8` 匹配不上域内的段名 / init 名正则，读侧枚举天然跳过。
-        hls_dir = init_path.parent
-        nonce = secrets.token_hex(6)
-        tmp_m3u8 = hls_dir / f".export_{nonce}.m3u8"
-        output_path = self._temp_root / f"step_{task_id}_{step_id}_{track}_{nonce}.mp4"
-
-        entries = [
-            VodEntry(hls.segment_name(s.ref), s.duration_s) for s in segments
-        ]
-        tmp_m3u8.write_text(
-            render_vod(entries, map_uri=hls.init_name(track)), encoding="utf-8"
+        output_path = (
+            self._temp_root
+            / f"step_{task_id}_{step_id}_{track}_{secrets.token_hex(6)}.mp4"
         )
-        try:
-            self._run_ffmpeg(tmp_m3u8, output_path, n_segments=len(segments))
-        finally:
-            tmp_m3u8.unlink(missing_ok=True)
 
         try:
-            size_bytes = output_path.stat().st_size
-        except OSError as e:
-            raise StepExportError(
-                f"Output file missing after ffmpeg: {output_path} ({e})"
-            ) from e
+            size_bytes = hls.export(run, track, output_path=output_path)
+        except hls.ExportNoSegments as e:
+            raise StepExportNoSegments(str(e)) from e
+        except hls.ExportInitMissing as e:
+            raise StepExportInitMissing(str(e)) from e
+        except hls.ExportError as e:
+            raise StepExportError(str(e)) from e
 
         logger.info(
-            "[Lab] step export done: task=%s step=%s track=%s segments=%d size=%.1fMB",
-            task_id, step_id, track, len(segments), size_bytes / 1024 / 1024,
+            "[Lab] step export done: task=%s step=%s track=%s size=%.1fMB",
+            task_id, step_id, track, size_bytes / 1024 / 1024,
         )
         return output_path
 
     # -------- internal --------
-
-    def _run_ffmpeg(self, m3u8_path: Path, output_path: Path, n_segments: int) -> None:
-        """HLS demuxer 串 fragment → mp4 容器，纯 remux 不重编码。"""
-        cmd = [
-            self._ffmpeg,
-            "-y", "-loglevel", "error",
-            "-allowed_extensions", "ALL",
-            "-i", str(m3u8_path),
-            # 段本就是 H.264/yuv420p/CRF23（`app.storage.hls` 落盘时已转），换容器即可：
-            # 磁盘速度、零 CPU、零二次画质损失。
-            "-c", "copy",
-            # moov 前置，边下边播 / 拖动 seek 不用等整个文件
-            "-movflags", "+faststart",
-            "-f", "mp4",
-            str(output_path),
-        ]
-        timeout = max(_TIMEOUT_FLOOR_S, n_segments * _TIMEOUT_PER_SEGMENT_S)
-
-        try:
-            result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=timeout,
-            )
-        except subprocess.TimeoutExpired as e:
-            output_path.unlink(missing_ok=True)
-            raise StepExportError(
-                f"ffmpeg timeout after {timeout}s ({n_segments} segments)"
-            ) from e
-        except FileNotFoundError as e:
-            raise StepExportError(f"ffmpeg binary not found: {self._ffmpeg}") from e
-
-        if result.returncode != 0:
-            output_path.unlink(missing_ok=True)
-            raise StepExportError(
-                f"ffmpeg failed (exit={result.returncode}): "
-                f"{(result.stderr or '')[-1500:]}"
-            )
 
     def _sweep_orphans(self) -> None:
         """删除 temp_root 下超过 TTL 的历史产物。失败只打 warning。"""

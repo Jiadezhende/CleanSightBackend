@@ -209,19 +209,18 @@ class TestValidateClips:
 
 class TestSubmitClips:
     def test_constructs_from_deployment_and_lab_policy_with_real_signatures(self, fakes, monkeypatch):
-        monkeypatch.setattr(lab_service, "_EXPORT_FFMPEG_PRESET", "ultrafast")
         monkeypatch.setattr(lab_service, "_EXPORT_MAX_CLIP_MS", 123_000)
         _submit([ClipRange(0, 1_000)])
 
         kw = FakeBuilder.instances[0].kwargs
         assert kw == {
-            "ffmpeg_bin": settings.ffmpeg_path,
             "temp_root": Path(settings.lab_export_temp_dir),
-            "preset": "ultrafast",
             "max_duration_ms": 123_000,
         }
         # 替身收什么真类也得收：防 kwarg 在真签名里退役而这里漏改
         assert set(kw) <= set(inspect.signature(ClipBuilder).parameters)
+        # 执行配置（ffmpeg 路径 / 编码 preset）不跨层：HLS 执行时自读
+        assert not set(kw) & {"ffmpeg_bin", "preset"}
         assert FakeLS.instances[0].args == ("http://ls", "tok", 60)
         assert set(inspect.signature(LabelStudioClient).parameters) >= {"base_url", "token"}
 
@@ -324,9 +323,7 @@ class TestExportStep:
         run = make_run(1, 1)
 
         assert lab_service.export_step(run, "processed") == tmp_path / "out.mp4"
-        assert captured["kwargs"] == {
-            "ffmpeg_bin": settings.ffmpeg_path, "temp_root": tmp_path / "exp",
-        }
+        assert captured["kwargs"] == {"temp_root": tmp_path / "exp"}
         assert set(captured["kwargs"]) <= set(inspect.signature(StepExporter).parameters)
         assert captured["call"] == (run, "processed")
 

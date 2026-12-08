@@ -1,21 +1,24 @@
-"""ClipBuilder —— 从 raw 段拼出一个 ms 精度的 mp4，供送标。
+"""ClipBuilder —— 选窗口、算墙钟、定输出位置，把媒体区间交给 HLS 出片。
 
     spec = ClipSpec(run, start_media_ms, end_media_ms)   # run: RunIdentity
-    res  = ClipBuilder().build_one(spec, job_dir)   # res.output_path / res.start_ms
+    res  = ClipBuilder().build_one(spec, job_dir)        # res.output_path / res.start_ms
 
 **区间收媒体刻度、产出带回绝对墙钟**：浏览器算不出真墙钟（媒体轴是压紧的），换算在后端做。
 理由见 `docs/update/20260919_VIDEO_TIMEBASE_SELECTION.md` §5.3。
 
-三条会**静默出错**的约束，每条都踩过：
+本类只做 Lab 的业务编排：
 
-- **段只从清单来**（`hls.list_segments`）。喂未登记的段给 ffmpeg 会 exit 0、
-  无任何日志、产出少一截的 mp4，见 `docs/kb/DESIGN_SEGMENT_CONCAT.md` §5.3。
-- **不用 `-f concat`**：fMP4 fragment 无 moov，单独 demux 解不出 codec init（同上文 §2）。
-- **`-ss` 必须在 `-i` 之后**（输出侧 seek）。挪到输入侧 exit 0 产出 261 字节零流空壳。
+    选窗口       hls.query_timeline(run, raw).select(start, end)；空 = 区间出界
+    业务上限     单段时长上限（路由层也校验一次，这里是兜底）
+    墙钟元数据   由同一个 window 算出 start_ms / end_ms / duration_ms
+    输出位置     job_dir 下的 clip mp4
+    异常翻译     HLS 领域异常 → ClipBuildError / ClipRangeOutOfBoundsError / ClipRangeGapError
 
-临时清单的 EXTINF 直接用清单真值，**别改写成"相邻段 ts 差"**——实测对 ffmpeg 是空操作。
+**媒体执行（临时清单 / FFmpeg / 失败清理）全在 `app.storage.hls.export_in_range`**，本类不持有
+ffmpeg 路径、不写清单、不做资源存在性检查——不要再在这里长出第二份实现。
 
-依赖：ffmpeg 由 `settings.ffmpeg_path` 提供（项目自包含 `.ffmpeg/bin/`）。
+窗口是"墙钟元数据与导出素材一致"的唯一凭据：`start_ms` / `end_ms` 由它算出，再原样交给 HLS，
+域内会校验它与清单落点仍一致（窗口选好后清单被追加/回收时直接拒绝，不让两者静默错位）。
 """
 
 from __future__ import annotations
@@ -23,14 +26,11 @@ from __future__ import annotations
 import logging
 import secrets
 import shutil
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
 
 from app.types.run import RunIdentity
-from app.services.utils.media_timeline import GAP_THRESHOLD_MS, first_gap
-from app.services.utils.vod_playlist import VodEntry, render_vod
 from app.storage import hls
 
 logger = logging.getLogger(__name__)
@@ -102,23 +102,16 @@ class ClipBuilder:
 
     def __init__(
         self,
-        ffmpeg_bin: Optional[str] = None,
         temp_root: Optional[Path] = None,
-        preset: str = "veryfast",
         max_duration_ms: int = 300_000,
     ):
         """
         Args:
-            ffmpeg_bin: ffmpeg 路径；`None` = 用项目自包含的 `settings.ffmpeg_path`
-                （`.ffmpeg/bin/`，**不回退 PATH**），与后端 / 集成测试同源。显式传参可覆写。
             temp_root: 临时输出根目录；不传则用 `{storage_base_dir}/.lab_exports`
-            preset: libx264 preset
             max_duration_ms: 单段时长上限（兜底防御；上层路由也会拒绝）
         """
         from app.settings import settings
 
-        self._ffmpeg = ffmpeg_bin if ffmpeg_bin is not None else settings.ffmpeg_path
-        self._preset = preset
         self._max_duration_ms = int(max_duration_ms)
 
         if temp_root is None:
@@ -140,7 +133,7 @@ class ClipBuilder:
         Raises:
             ClipRangeOutOfBoundsError: 区间与任何段都不相交
             ClipRangeGapError: 区间跨越真实录制停顿
-            ClipBuildError: 入参非法 / 缺 init / ffmpeg 失败、超时、未找到
+            ClipBuildError: 入参非法 / 缺 init / 缺段 / ffmpeg 失败、超时、未找到
         """
         if spec.end_media_ms <= spec.start_media_ms:
             raise ClipBuildError(
@@ -162,16 +155,6 @@ class ClipBuilder:
                 f"for {spec.run}"
             )
 
-        gap = first_gap(window)
-        if gap is not None:
-            cur, nxt, gap_ms = gap
-            raise ClipRangeGapError(
-                f"Recording gap of {gap_ms / 1000:.2f}s between "
-                f"{hls.segment_name(cur.seg.ref)} and {hls.segment_name(nxt.seg.ref)} "
-                f"(threshold {GAP_THRESHOLD_MS / 1000:.2f}s); a clip spanning it would "
-                f"claim continuous footage that does not exist"
-            )
-
         start_ms = window.wall_ms_at(spec.start_media_ms)
         end_ms = window.wall_ms_at(spec.end_media_ms)
         # 区间尾越过轨尾时 `wall_ms_at` 会贴到末段段尾，产物也就只有那么长。`duration_ms`
@@ -180,14 +163,7 @@ class ClipBuilder:
         duration_ms = min(spec.duration_ms, max(0, end_ms - start_ms))
 
         output_path = job_dir / f"clip_{start_ms}_{end_ms}.mp4"
-        self._run_ffmpeg(spec, window, output_path)
-
-        try:
-            size_bytes = output_path.stat().st_size
-        except OSError as e:
-            raise ClipBuildError(
-                f"Output file missing after ffmpeg: {output_path} ({e})"
-            ) from e
+        size_bytes = self._export(spec, window, output_path)
 
         return ClipResult(
             spec=spec,
@@ -231,71 +207,29 @@ class ClipBuilder:
 
     # -------- internal --------
 
-    def _run_ffmpeg(
-        self, spec: ClipSpec, window: hls.MediaTimeline, output_path: Path
-    ) -> None:
-        """写临时清单 → 跑一次 HLS 拼接 + 输出侧精确裁剪。"""
-        offset_ms = window.media_offset_ms(spec.start_media_ms)
-        if offset_ms < 0:
-            # select() 的相交判据保证首段覆盖 start，理论上到不了这里；真到了宁可多裁一点
-            logger.warning(
-                "[Lab] start_media_ms=%d 早于首个选中段；clamp offset 到 0", spec.start_media_ms
-            )
-            offset_ms = 0
-        offset_s = offset_ms / 1000.0
-        duration_s = spec.duration_ms / 1000.0
+    def _export(self, spec: ClipSpec, window: hls.MediaTimeline, output_path: Path) -> int:
+        """把区间交给 HLS 出片，并把领域异常翻译成送标错误码所依据的异常。
 
-        init_path = hls.init_path(spec.run, RAW_TRACK)
-        step_dir = init_path.parent
-        if not init_path.exists():
-            raise ClipBuildError(
-                f"{hls.init_name(RAW_TRACK)} missing in step dir: {step_dir} "
-                f"(fMP4 fragment 段需要 EXT-X-MAP 才能解码)"
-            )
+        映射（对外 `error_code` 由 `services.lab.service` 决定）：
 
-        # 临时清单必须落在段与 init 所在的目录：条目是裸文件名，HLS demuxer 按**清单自身所在
-        # 目录**解析。`.clip_*.m3u8` 匹配不上域内的段名 / init 名正则，读侧枚举天然跳过。
-        tmp_m3u8 = step_dir / f".clip_{secrets.token_hex(4)}.m3u8"
-        tmp_m3u8.write_text(
-            render_vod(
-                [VodEntry(hls.segment_name(p.seg.ref), p.seg.duration_s) for p in window],
-                map_uri=hls.init_name(RAW_TRACK),
-            ),
-            encoding="utf-8",
-        )
+            ExportRangeGapError   → ClipRangeGapError        range_gap
+            ExportNoSegments      → ClipRangeOutOfBoundsError range_out_of_bounds
+            其余 ExportError      → ClipBuildError            ffmpeg_failed
 
-        cmd = [
-            self._ffmpeg,
-            "-y", "-loglevel", "error",
-            "-allowed_extensions", "ALL",
-            "-i", str(tmp_m3u8),
-            # -ss/-to 在 -i 之后 = 输出侧 seek，别挪到前面（见模块 docstring）
-            "-ss", f"{offset_s:.3f}",
-            "-to", f"{offset_s + duration_s:.3f}",
-            "-c:v", "libx264",
-            "-preset", self._preset,
-            "-crf", "23",
-            "-pix_fmt", "yuv420p",
-            "-an",
-            "-movflags", "+faststart",
-            "-f", "mp4",
-            str(output_path),
-        ]
-        timeout = max(60, int(duration_s * 4))
-
+        `ExportNoSegments` 走"出界"这一档：区间与任何已登记段都不相交，与空窗口同义。
+        """
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-            if result.returncode != 0:
-                raise ClipBuildError(
-                    f"ffmpeg failed (exit={result.returncode}): "
-                    f"{(result.stderr or '')[-1500:]}"
-                )
-        except subprocess.TimeoutExpired as e:
-            raise ClipBuildError(
-                f"ffmpeg timeout after {timeout}s for clip "
-                f"media[{spec.start_media_ms},{spec.end_media_ms}]"
-            ) from e
-        except FileNotFoundError as e:
-            raise ClipBuildError(f"ffmpeg binary not found: {self._ffmpeg}") from e
-        finally:
-            tmp_m3u8.unlink(missing_ok=True)
+            return hls.export_in_range(
+                spec.run,
+                RAW_TRACK,
+                window,
+                start_media_ms=spec.start_media_ms,
+                end_media_ms=spec.end_media_ms,
+                output_path=output_path,
+            )
+        except hls.ExportRangeGapError as e:
+            raise ClipRangeGapError(str(e)) from e
+        except hls.ExportNoSegments as e:
+            raise ClipRangeOutOfBoundsError(str(e)) from e
+        except hls.ExportError as e:
+            raise ClipBuildError(str(e)) from e

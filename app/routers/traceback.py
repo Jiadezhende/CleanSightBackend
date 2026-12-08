@@ -7,7 +7,8 @@
 - (task_id, step_id, 可选 run_id) → 入口处 `resolve_run` 解析一次 run，整个请求只读这个 run
   的 `{root}/{task_id}/{step_id}/{run_id}/hls/`（`app.storage.hls` 域）；缺省 run_id = 最新可见 run
 - 段枚举与 EXTINF：`hls.list_segments`（一次读清单同时给出段与逐段真时长）
-- 清单骨架：`app.services.utils.vod_playlist.render_vod`（URI 与时长来源归本层）
+- 清单骨架：`hls.render_vod`（URI 与时长来源归本层）
+- 断流判定：`hls.gaps` / `hls.total_gap_ms`（与区间导出的跨断流拒绝同源）
 - 媒体访问：HMAC token 化的 /media/* 路由（media_token + media router）
 
 设计要点：
@@ -23,8 +24,6 @@ from fastapi.responses import PlainTextResponse
 
 from app.db import alarms as db_alarms
 from app.types.run import RunIdentity
-from app.services.utils.media_timeline import gaps, total_gap_ms
-from app.services.utils.vod_playlist import VodEntry, render_vod
 from app.storage import hls, runs
 from app.types.exceptions import DatabaseError, NotFoundError
 
@@ -53,7 +52,7 @@ def _build_vod_playlist(request: Request, run: RunIdentity, track: str) -> str:
     """构造 VOD m3u8 文本体（供 `get_task_playlist` 使用）。
 
     分工：**段与逐段 EXTINF 是事实**，由 `hls.list_segments` 出；**m3u8 骨架**
-    由 `vod_playlist.render_vod` 出；本函数只负责把段与 init 换成 token 化 URI——URI 长什么样
+    由 `hls.render_vod` 出；本函数只负责把段与 init 换成 token 化 URI——URI 长什么样
     是协议层的事，数据层与骨架函数都对 `MediaToken` 零认知。
 
     - 清单里一个段都没有（挑错 track / step 不存在 / 首段仍在编码）→ 抛 404，文案不分档
@@ -98,7 +97,7 @@ def _build_vod_playlist(request: Request, run: RunIdentity, track: str) -> str:
         task_id, step_id, "init", track=track, run_id=run.run_id,
     )
     entries = [
-        VodEntry(
+        hls.VodEntry(
             uri=(
                 f"{base_url}/media/segment/"
                 + signer.sign(
@@ -116,7 +115,7 @@ def _build_vod_playlist(request: Request, run: RunIdentity, track: str) -> str:
         )
         for s in segments
     ]
-    return render_vod(entries, map_uri=f"{base_url}/media/init/{init_token}")
+    return hls.render_vod(entries, map_uri=f"{base_url}/media/init/{init_token}")
 
 
 # HEAD 与 GET 同注册：原生 HLS 播放栈（Safari/AVPlayer 等）在取 playlist 前会自动
@@ -225,7 +224,7 @@ async def get_task_timeline(
     else:
         start_ms, end_ms = span.start_ms, span.end_ms
         duration_ms = max(0, span.end_ms - span.start_ms)
-    gap_total_ms = total_gap_ms(timeline)
+    gap_total_ms = hls.total_gap_ms(timeline)
 
     # 段时长来自磁盘，告警事件来自 DB。DB 不可用时退化为「无告警标记」的时间轴，
     # 不让整条加载链路 503；DB 恢复后自动重新带回标记（自愈，无需切换任何开关）。
@@ -285,7 +284,7 @@ async def get_task_timeline(
                 "wall_to_ms": nxt.wall_start_ms,
                 "gap_ms": gap_ms,
             }
-            for cur, nxt, gap_ms in gaps(timeline)
+            for cur, nxt, gap_ms in hls.gaps(timeline)
         ],
         "events": events,
     }

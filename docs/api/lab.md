@@ -202,7 +202,7 @@
 |------------|---------|-------------|
 | `range_out_of_bounds` | 选的 `[start_media_ms,end_media_ms)` 整个落在该 step 媒体轴之外 | 提示「所选时间不在可用录像范围内」，引导重新在 timeline 内圈选 |
 | `range_gap` | 范围内相邻段之间有真实录制停顿（`下一段起点 − (本段起点 + EXTINF) > 0.5s`，源断流/重连） | 提示「该时段录像中断，请缩小范围避开断点」。错误文案里带确切空洞时长与两个段名 |
-| `ffmpeg_failed` | ffmpeg 裁剪失败 / 输出文件缺失 | 视为可重试的后端错误，提示重试；持续失败上报运维查 ffmpeg |
+| `ffmpeg_failed` | 缺 `{track}_init.mp4` / 清单登记的段文件不在盘上 / ffmpeg 执行失败、超时或产出为空 / 导出目标冲突 | 视为可重试的后端错误，提示重试；持续失败上报运维查 ffmpeg 与落盘产物 |
 | `ls_bad_response` | LS 返回非预期（含无 `task_ids`、4xx 非鉴权、解析失败） | 提示「送标失败」，保留 `job_dir` 后可手动重试；查 LS project 是否存在 |
 | `ls_unreachable` | 连不上 LS（网络/超时/URLError） | 提示「Label Studio 不可达」，先 `GET /health` 确认连通再重试 |
 | `ls_auth` | LS 返回 401/403 | token 失效/无权限，需后端改 env `CLEANSIGHT_LABEL_STUDIO_TOKEN` |
@@ -295,7 +295,7 @@
 | `404` | 显式 `run_id` 的目录不存在（写错 / 已被 TTL 回收） | `{"error":"...","resource_type":"Run","resource_id":"task=..,step=..,run=.."}` |
 | `422` | 缺 `task_id`/`step_id`，或 `track` 不在枚举内 | FastAPI 校验体（`{"detail":[...]}`） |
 | `503` | run 的 `hls/` 目录缺 `{track}_init.mp4`（首段仍在 transcode） | `{"detail":{"error":"HLS init segment missing","detail":"raw_init.mp4 not found for task .. step ..; ..."}}` |
-| `500` | ffmpeg 失败 / 超时 / 二进制找不到 | `{"detail":"Export failed: ..."}` |
+| `500` | 缺段（清单有条目但文件不在盘上）/ 导出目标冲突 / ffmpeg 失败、超时 / 二进制找不到 | `{"detail":"Export failed: ..."}` |
 
 > 与 `/submit` 一样，**503 的 body 形态和 404 不一致**（HTTPException 只有 `detail`，无 `resource_type`）。判分支只认 status code。
 > `503` 与 `GET /traceback/task/{id}/playlist.m3u8` 同码同措辞——同一个根因（fMP4 无 init 段无法解码）。**服务端无法自愈，也没有迁移路径**：旧落盘结构一律不做兼容。若非首段 transcode 途中的瞬时窗口，该 step 就是不可用，前端按「此段录像不可导出」处理即可，不必重试。

@@ -43,8 +43,8 @@ from .types import (
 )
 
 
-# 导出策略由 Lab 维护；接口返回和提交校验共用同一组上限。
-_EXPORT_FFMPEG_PRESET = "veryfast"
+# 导出策略由 Lab 维护；接口返回和提交校验共用同一组上限。媒体执行配置（ffmpeg 路径、编码
+# preset）不在这里——它在 `app.storage.hls` 执行时自读。
 _EXPORT_MAX_CLIP_MS = 300_000
 _EXPORT_MAX_TOTAL_MS = 1_800_000
 _EXPORT_MAX_CLIPS_PER_SUBMIT = 20
@@ -148,9 +148,7 @@ def submit_clips(
 
     temp_root = Path(s.lab_export_temp_dir) if s.lab_export_temp_dir else None
     builder = ClipBuilder(
-        ffmpeg_bin=s.ffmpeg_path,
         temp_root=temp_root,
-        preset=_EXPORT_FFMPEG_PRESET,
         max_duration_ms=_EXPORT_MAX_CLIP_MS,
     )
     ls = LabelStudioClient(
@@ -234,10 +232,7 @@ def export_step(run: RunIdentity, track: str) -> Path:
     from app.settings import settings as s
 
     temp_root = Path(s.lab_export_temp_dir) if s.lab_export_temp_dir else None
-    exporter = StepExporter(
-        ffmpeg_bin=s.ffmpeg_path,
-        temp_root=temp_root,
-    )
+    exporter = StepExporter(temp_root=temp_root)
     return exporter.export(run, track)
 
 
