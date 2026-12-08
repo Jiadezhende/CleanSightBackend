@@ -11,8 +11,8 @@
 `docs/update/20260919_VIDEO_TIMEBASE_SELECTION.md` §1、§5.3。
 
 **「多大的空隙算断流」不是盘上事实，是本层的导出契约**：区间导出拒绝跨真实断流的区间，
-回放时间轴按同一判据报 `range_gap` / `gap_total_ms`。阈值与判定在本文件末尾；服务层的
-`app/services/utils/media_timeline.py` 是调用方迁移完成前的同值副本，届时删除。
+回放时间轴按同一判据报 `range_gap` / `gap_total_ms`。阈值与判定在本文件末尾，两处消费方
+共享同一份，别在调用侧另立一套。
 
 依赖上界：stdlib + `.types`（本模块不碰盘）。
 """

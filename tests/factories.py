@@ -194,7 +194,7 @@ def seed_hls_segments(
         path.write_bytes(b"fake-fmp4")
         _m3u8.append(
             hls.playlist_path(run, track),
-            hls.init_name(track), extinf_s, path.name,
+            _layout.init_name(track), extinf_s, path.name,
         )
     if with_init:
         hls.init_path(run, track).write_bytes(b"fake-init")

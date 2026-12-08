@@ -80,7 +80,8 @@ def ts_to_ms(ts: float) -> int:
 def segment_name(ref: SegmentRef) -> str:
     """`SegmentRef` → 段文件名（域内 `parse_segment_name` 的逆运算）。
 
-    域外只在装配 VOD 清单时用它（段行 URI 是裸文件名）；定位仍走 `segment_path`。
+    **包内公开、不出包**：写侧落盘、读侧解析与域内导出都用它；域外装配清单不需要名字
+    （回放给签名 URL、导出给素材绝对路径），定位一律走 `segment_path`。
     """
     return f"{require_track(ref.track)}_segment_{int(ref.ts_ms)}{_SEGMENT_SUFFIX}"
 
@@ -118,10 +119,10 @@ def init_path(run: RunIdentity, track: str) -> Path:
 
 
 def init_name(track: str) -> str:
-    """init 段的**文件名**——playlist 的 `EXT-X-MAP:URI` 写的是它，不是绝对路径。
+    """init 段的**文件名**——LIVE playlist 的 `EXT-X-MAP:URI` 写的是它，不是绝对路径。
 
-    域外用它是装配 VOD 清单（lab 导出/裁剪：`EXT-X-MAP` 是裸文件名，按清单自身目录解析）；
-    定位仍走 `init_path`。媒体 token 不携带它——token 装的是身份。
+    **包内公开、不出包**：写侧清单头、读侧解析与域内导出用它；域内导出清单外置到临时目录，
+    `EXT-X-MAP` 写的是 `init_path` 的绝对路径。定位一律走 `init_path`。
     """
     return f"{require_track(track)}_init.mp4"
 

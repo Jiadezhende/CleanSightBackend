@@ -1,6 +1,6 @@
 """services/utils —— 服务层工具：多个 service / router 都要、但不属于任何一个的通用能力。
 
-    from app.services.utils.vod_playlist import VodEntry, render_vod
+    from app.services.utils.task_queue import SerialTaskQueue
 
 **它不是一个服务**：没有活体、没有单例、没有 `lifespan()`、不出句柄。所以「不建 service
 对 service 的直接依赖」那条对它不适用——谁都可以向下依赖它，正如谁都可以向下依赖
@@ -23,14 +23,16 @@ review 都只会看到「一个工具包」。那比三份重复实现更坏—�
 
 ## 成员
 
-    vod_playlist.py     VOD 形态 m3u8 的条目形状与文本渲染
-    media_timeline.py   断流判定：GAP_THRESHOLD_MS / first_gap / total_gap_ms（媒体轴本身在 storage.hls）
     task_queue.py       SerialTaskQueue（单消费者串行队列）
     process_group.py    子进程组收尸：kill 全部子进程 + 断读端 / 撤 join / 关队列
     worker_guard.py     guarded_run（线程主循环级自愈）
     pressure.py         PressureReporter（`[PRESSURE]` 周期快照日志）
     startup_latency.py  log_milestone（`[startup]` 启动延迟埋点日志）
     metrics.py          Prometheus 指标
+
+媒体产物相关的格式与断流判据**不在本包**：VOD 清单文本、断流阈值与判定都归
+`app/storage/hls`（`_vod` / `_timeline`），那是"录制媒体"这一个域的领域知识，只服务它的
+消费方。
 
 本包是**标记型** `__init__.py`（规范 §3）：纯 docstring、零 re-export，消费方走深路径。
 re-export 会让整棵子树的依赖变 eager，而这里将来可能进带重依赖的工具。

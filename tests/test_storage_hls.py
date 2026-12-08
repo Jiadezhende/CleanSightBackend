@@ -194,20 +194,42 @@ class TestLayout:
 
 
 class TestInitNameBoundToPath:
-    """`init_name` 与 `init_path` 必须同键 —— 对外只剩"名字"，路径仍由域重建。
+    """`_layout.init_name` 与 `init_path` 必须同键 —— 名字是包内词汇，路径由域重建。
 
-    `parse_init_name` 已随媒体 token 改身份载荷删除（token 不再携带文件名），故这里钉住
-    "名字 ↔ 路径"的绑定，防止两者分家。
+    名字已不在 facade 公开面（外部装配清单不需要它：回放给签名 URL、导出给绝对路径）。
+    `parse_init_name` 早前随媒体 token 改身份载荷删除（token 不再携带文件名），故这里在包内
+    钉住"名字 ↔ 路径"的绑定，防止两者分家。
     """
 
     @pytest.mark.parametrize("track", ["raw", "processed"])
     def test_init_path_ends_with_init_name(self, tmp_storage, track):
-        assert hls.init_path(RUN, track).name == hls.init_name(track)
+        assert hls.init_path(RUN, track).name == _layout.init_name(track)
 
     @pytest.mark.parametrize("track", ["RAW", "raw ", "detection", ""])
     def test_invalid_track_raises(self, track):
         with pytest.raises(ValueError):
-            hls.init_name(track)
+            _layout.init_name(track)
+
+
+class TestFacadeSurface:
+    """对外面只留定位、导出与格式：命名函数退回包内。
+
+    域外装配清单不需要名字——回放清单的 URI 是签名 HTTP URL，域内导出清单的 URI 是素材绝对
+    路径。媒体路由需要的是"按身份重建路径"，那是定位不是命名。
+    """
+
+    @pytest.mark.parametrize("name", ["segment_name", "init_name", "parse_segment_name"])
+    def test_naming_functions_are_not_public(self, name):
+        assert name not in hls.__all__
+        assert not hasattr(hls, name)
+
+    def test_media_delivery_keeps_its_locators(self):
+        for name in ("TRACKS", "SegmentRef", "segment_path", "init_path"):
+            assert name in hls.__all__
+
+    def test_export_and_format_are_public(self):
+        for name in ("export", "export_in_range", "ExportError", "VodEntry", "render_vod"):
+            assert name in hls.__all__
 
 
 # ---------------------------------------------------------------------------
@@ -409,7 +431,8 @@ class TestSelectSegments:
     返回类型与 `list_segments` 同（`Segment`，带 EXTINF）——两个枚举器同源，下游不必按调用
     的是哪一个来分支。
 
-    VOD 渲染的用例已随 `render_vod` 移出本域，见 `tests/test_utils_vod_playlist.py`。
+    VOD 渲染的用例在 `tests/test_hls_vod.py`（`render_vod` 仍是本域能力）；断流判定的用例在
+    `tests/test_hls_gaps.py`。
     """
 
     @staticmethod
@@ -620,7 +643,7 @@ class TestQueryHasInit:
 # 被测的核心事实只有一条：**媒体轴是压紧的墙钟**。段间空隙在它上面不存在，于是「首段墙钟 +
 # 媒体刻度」这个换算只在从没断过流时成立，断过就偏早整整一个空洞。先钉落点怎么算，再钉两个
 # 方向的换算在跨空洞时各自给出什么，最后钉不带阈值的相邻段空隙。断流阈值判定见
-# `tests/test_media_timeline.py`。
+# `tests/test_hls_gaps.py`。
 # ---------------------------------------------------------------------------
 
 

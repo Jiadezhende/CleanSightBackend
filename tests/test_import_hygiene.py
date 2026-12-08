@@ -109,10 +109,6 @@ BUDGET = {
     "app.db.tasks":             (set(), 1.0),
     "app.db.alarms":            (set(), 1.0),
     "app.services.utils":              (set(), 0.20),
-    "app.services.utils.vod_playlist": (set(), 0.20),   # stdlib only（math / typing）
-    # 断流判定（阈值 + first_gap / total_gap_ms）。它 import `app.storage.hls`（媒体轴在那），
-    # 故预算照 hls 那条给 0.40 —— 量的是同一份活；它本身是 stdlib（typing）。
-    "app.services.utils.media_timeline": (set(), 0.40),
     "app.services.utils.task_queue":   (set(), 0.20),   # stdlib only
     "app.services.utils.worker_guard": (set(), 0.20),   # stdlib only
     # 收尸只调传进来的 Process / Queue 方法，自己不 import multiprocessing

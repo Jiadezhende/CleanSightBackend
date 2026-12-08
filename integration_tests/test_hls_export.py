@@ -17,9 +17,13 @@ demuxer 解析"这件事；两者互补，都要跑。
     T1  整轨导出：时长 = Σ EXTINF，三段颜色依次对得上
     T2  区间导出：起点落段中部，产物时长 = 区间长，首帧颜色是起点所在段
     T3  轨尾截断：区间越过轨尾 → 产物截到素材末尾，不报错
-    T4  临时清单不进素材目录：两次导出后 hls/ 下没有多出文件
+    T4  临时清单不进素材目录：两次导出后 hls/ 下没有多出条目
     T5  已有目标拒绝覆盖：文件内容不变
     T6  区间跨断流拒绝：不启动 ffmpeg
+    T7  同一素材并发导出：各自独立临时目录，互不干扰
+    T8  执行失败回收：损坏段 → 明确异常、无产物、无残留临时目录
+
+素材放在带空格 / 中文 / `@` 的目录下，同时验证"清单条目是素材绝对路径"在特殊字符路径上成立。
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import List, Tuple
 
@@ -132,7 +137,10 @@ def _setup(run_root: Path) -> RunIdentity:
 
 
 def main(keep: bool = False) -> int:
-    root = Path(tempfile.mkdtemp(prefix="hls-export-e2e-"))
+    base = Path(tempfile.mkdtemp(prefix="hls-export-e2e-"))
+    # 素材放在带空格 / 中文 / 特殊字符的目录里：清单里的绝对路径要能被 ffmpeg 原样解析。
+    root = base / "素材 目录 @2026"
+    root.mkdir()
     out_dir = Path(tempfile.mkdtemp(prefix="hls-export-out-"))
     try:
         run = _setup(root)
@@ -140,10 +148,11 @@ def main(keep: bool = False) -> int:
         check(
             "T0 素材就绪",
             len(segments) == N_SEG,
-            f"segments={len(segments)} Σ_EXTINF={sum(s.duration_s for s in segments):.2f}s",
+            f"segments={len(segments)} Σ_EXTINF={sum(s.duration_s for s in segments):.2f}s "
+            f"root={root.name!r}",
         )
         hls_dir = hls.init_path(run, "raw").parent
-        snapshot = sorted(p.name for p in hls_dir.iterdir() if p.is_file())
+        snapshot = sorted(p.name for p in hls_dir.iterdir())
 
         # ---- T1 整轨导出 ----
         whole = out_dir / "whole.mp4"
@@ -192,8 +201,8 @@ def main(keep: bool = False) -> int:
         )
 
         # ---- T4 临时清单不进素材目录 ----
-        after = sorted(p.name for p in hls_dir.iterdir() if p.is_file())
-        check("T4 素材目录无新增文件", after == snapshot, f"新增={sorted(set(after) - set(snapshot))}")
+        after = sorted(p.name for p in hls_dir.iterdir())
+        check("T4 素材目录无新增条目", after == snapshot, f"新增={sorted(set(after) - set(snapshot))}")
 
         # ---- T5 已有目标拒绝覆盖 ----
         before = whole.read_bytes()
@@ -227,11 +236,46 @@ def main(keep: bool = False) -> int:
             rejected = True
         check("T6 区间跨断流拒绝", rejected and not (out_dir / "gap.mp4").exists())
 
+        # ---- T7 同一素材并发导出 ----
+        # 每次操作各有独立临时目录：两条线程同时导同一 run 不会撞清单、不会互相删产物。
+        def _export_one(index: int) -> int:
+            return hls.export(run, "raw", output_path=out_dir / f"conc_{index}.mp4")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            sizes = list(pool.map(_export_one, range(2)))
+        check(
+            "T7 并发导出互不干扰",
+            all(s > 0 for s in sizes)
+            and all(abs(_duration_s(out_dir / f"conc_{i}.mp4") - total_s) < 0.25 for i in range(2)),
+            f"sizes={sizes}",
+        )
+
+        # ---- T8 执行失败回收 ----
+        # 把 init 写坏：文件在（过得了"缺 init"检查），但 ffmpeg 解不出 codec init → 执行失败。
+        # 注意：**截断段文件不会让 ffmpeg 失败**——它 exit 0 产出 261 字节零流空壳，属提案划出的
+        # "空壳/静默截短检测"独立增强，本层只做"存在且非空"。
+        bad_run = runs.allocate(9900003, 1)
+        hls.insert_segment(bad_run, "raw", _frames(0))
+        hls.init_path(bad_run, "raw").write_bytes(b"not-an-init-segment")
+        temp_before = set(Path(tempfile.gettempdir()).glob("cleansight-hls-export-*"))
+        broken_out = out_dir / "broken.mp4"
+        try:
+            hls.export(bad_run, "raw", output_path=broken_out)
+            failed_as_expected = False
+        except hls.ExportExecutionError:
+            failed_as_expected = True
+        temp_after = set(Path(tempfile.gettempdir()).glob("cleansight-hls-export-*"))
+        check(
+            "T8 执行失败回收产物与临时目录",
+            failed_as_expected and not broken_out.exists() and temp_after == temp_before,
+            f"新增临时目录={sorted(p.name for p in temp_after - temp_before)}",
+        )
+
     finally:
         if keep:
             print(f"\n保留目录：{root}\n输出目录：{out_dir}")
         else:
-            shutil.rmtree(root, ignore_errors=True)
+            shutil.rmtree(base, ignore_errors=True)
             shutil.rmtree(out_dir, ignore_errors=True)
 
     failed = [name for name, ok, _ in _RESULTS if not ok]

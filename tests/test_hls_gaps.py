@@ -1,18 +1,21 @@
-"""断流判定：`GAP_THRESHOLD_MS` / `first_gap` / `total_gap_ms`。
+"""断流判定：`hls.GAP_THRESHOLD_MS` / `first_gap` / `total_gap_ms`。
 
-媒体轴本身（落点、选段、墙钟↔媒体换算、不带阈值的 `wall_gaps()`）的用例在
+判据归 `app/storage/hls/_timeline.py`：区间导出靠它拒绝跨真实断流的区间，回放时间轴靠它报
+`range_gap` / `gap_total_ms`——同一份判定，两条消费路径。
+
+媒体轴本身（落点、选段、墙钟↔媒体换算、不带阈值的 `wall_gaps()`）的用例在同目录的
 `tests/test_storage_hls.py`；这里只钉阈值这一条判断。
 """
 
 import pytest
 
-from app.services.utils.media_timeline import GAP_THRESHOLD_MS, first_gap, total_gap_ms
 from app.storage import hls
 from factories import make_run, seed_hls_segments
 
 TASK_ID = 1
 STEP_ID = 1
 TS0 = 1_700_000_000_000            # 首段墙钟起点（epoch ms）
+GAP_THRESHOLD_MS = hls.GAP_THRESHOLD_MS
 
 
 def _seed(items, **kw):
@@ -59,7 +62,7 @@ class TestGaps:
             ts += int(extinf * 1000)
         _seed(items)
 
-        assert first_gap(_load()) is None
+        assert hls.first_gap(_load()) is None
 
     @pytest.mark.parametrize("gap_ms", [0, 100, GAP_THRESHOLD_MS])
     def test_at_or_below_threshold_passes(self, tmp_storage, gap_ms):
@@ -68,20 +71,20 @@ class TestGaps:
         gap 的真身是「跨边界那一次帧间隔 − 段内平均帧间隔」，零均值但有尾。
         """
         _seed(_with_gap(gap_ms / 1000))
-        assert first_gap(_load()) is None
+        assert hls.first_gap(_load()) is None
 
     def test_just_over_threshold_is_a_gap(self, tmp_storage):
         """钉住边界，免得阈值被悄悄放大。"""
         _seed(_with_gap((GAP_THRESHOLD_MS + 100) / 1000))
 
-        gap = first_gap(_load())
+        gap = hls.first_gap(_load())
 
         assert gap is not None and gap[2] == GAP_THRESHOLD_MS + 100
 
     def test_reports_the_exact_gap_and_the_two_segments(self, tmp_storage):
         _seed(_with_gap(20.0))
 
-        cur, nxt, gap_ms = first_gap(_load())
+        cur, nxt, gap_ms = hls.first_gap(_load())
 
         assert gap_ms == 20_000
         assert cur.seg.ref.ts_ms == TS0
@@ -94,7 +97,7 @@ class TestGaps:
             (TS0 + 45_000, 10.0),        # 空洞 5s
         ])
 
-        assert total_gap_ms(_load()) == 25_000
+        assert hls.total_gap_ms(_load()) == 25_000
 
     def test_total_gap_is_zero_when_contiguous(self, tmp_storage):
         """零断流必须算出 0。
@@ -104,11 +107,11 @@ class TestGaps:
         推理起步晚于取流时 processed 首段本就晚于 raw 首段，于是零断流也会算出假空洞。
         """
         _seed(_contiguous(4))
-        assert total_gap_ms(_load()) == 0
+        assert hls.total_gap_ms(_load()) == 0
 
     def test_total_gap_ignores_sub_threshold_jitter(self, tmp_storage):
         _seed(_with_gap(0.3))
-        assert total_gap_ms(_load()) == 0
+        assert hls.total_gap_ms(_load()) == 0
 
     def test_only_looks_inside_the_window(self, tmp_storage):
         """窗口之外的断流与这段区间的内容无关，不该牵连它。"""
@@ -120,6 +123,6 @@ class TestGaps:
         ])
         tl = _load()
 
-        assert first_gap(tl.select(0, 20_000)) is None        # 空洞之前
-        assert first_gap(tl.select(20_000, 40_000)) is None   # 空洞之后
-        assert first_gap(tl.select(0, 40_000)) is not None    # 跨过去才算
+        assert hls.first_gap(tl.select(0, 20_000)) is None        # 空洞之前
+        assert hls.first_gap(tl.select(20_000, 40_000)) is None   # 空洞之后
+        assert hls.first_gap(tl.select(0, 40_000)) is not None    # 跨过去才算
