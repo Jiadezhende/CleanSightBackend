@@ -152,4 +152,5 @@ GET /traceback/task/{id}/timeline
 | `hls.segment_name` / `init_name` 仍在公开面 | 命名规则还没完全收回域内（Lab 已不用，测试与工厂仍在用） | 阶段 3 移出 facade `__all__`，测试改走包内函数 |
 | `routers/lab.py` 仍调 `hls.query_has_segments` | 属协议层前置检查，不是媒体执行；但"Lab"一词的边界需要读者按层理解 | 阶段 3 在包说明里写明该检查的归属 |
 | 缺 init 的错误文案统一为 HLS 版本 | 送标单段的 `error` 文案从"missing in step dir"变成"not found for task … step …" | 已同步 `docs/api/lab.md`；提示语义不变（首段仍在 transcode） |
+| 同一 `job_dir` 内重复 build 同一 spec | 迁移前由 ffmpeg `-y` 静默覆盖，现在按"拒绝覆盖已有目标"抛 `ffmpeg_failed` | 生产不可达：`validate_clips` 拒绝重叠/重复区间，每个 spec 只 build 一次；该语义是提案的所有权契约，保留 |
 | 未验证环境 | Windows UNC / 非 BMP 字符 / Linux 本批未执行 | 阶段 3 终验补齐 |
