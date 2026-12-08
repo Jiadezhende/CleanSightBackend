@@ -1,6 +1,6 @@
 # 媒体 token 载荷改用领域身份，不再编码文件名
 
-> **变更状态**：进行中（2026-12-08）——批次 1 已落地，见 [20261208_MEDIA_TOKEN_IDENTITY.md](20261208_MEDIA_TOKEN_IDENTITY.md)；批次 2（facade 收窄）与批次 3（清理）待做
+> **变更状态**：生效中（2026-12-08）——三个批次均已落地：批 1 [20261208_MEDIA_TOKEN_IDENTITY.md](20261208_MEDIA_TOKEN_IDENTITY.md)、批 2+3 [20261208_HLS_NAMING_SURFACE.md](20261208_HLS_NAMING_SURFACE.md)
 > **知识库**：无需沉淀（提案与批次记录分开；实现结论随批次记录沉淀）
 
 ## 概述

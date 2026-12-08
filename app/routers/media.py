@@ -15,7 +15,7 @@ Token 校验由 MediaToken（HMAC-SHA256 + 短 TTL）完成。
 `hls.init_path` 按落盘结构重建。故这里没有 `relative_to(base)` 那类事后越界检查——能拼出来的
 路径只可能落在该 run 的 `hls/` 域目录里。
 
-run 取自 token 的 `run_id`（签发清单时锁定）；缺它的旧 token 按最新可见 run 解析。run 已被
+run 取自 token 的 `run_id`（签发清单时锁定）；token 不带它时按最新可见 run 解析。run 已被
 回收 → 404。
 """
 

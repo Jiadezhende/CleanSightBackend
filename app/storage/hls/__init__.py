@@ -19,13 +19,21 @@ ffmpeg 编码 fMP4、tfdt 修补、sidecar、init、playlist 五件事全在域�
     ① 段容器   SegmentRef / Segment
                list_segments            **段枚举的唯一入口**：段 + EXTINF 真时长
                list_segments_in_range   其中落在某墙钟区间里的那些（同源、同返回类型）
-               segment_path / init_path / sidecar_path / playlist_path / parse_*
+               segment_path / init_path / sidecar_path / playlist_path     定位（给路径）
+               segment_name / init_name / ts_to_ms                         命名与时间码
     ② Frame    read_segment / iter_frames
     ③ 写       insert_segment
     ④ 媒体轴   MediaTimeline / PlacedSegment
                query_timeline           一条轨展开成媒体轴，墙钟↔媒体换算（`_timeline`）
     ⑤ 查询     HlsSpan / query_span     若干轨的段在墙钟上的并集跨度
                query_has_segments / query_has_init
+
+**名字只给装配，路径归定位。** `segment_name` / `init_name` 输出裸文件名，唯一域外消费者是
+VOD 清单装配（lab 导出/裁剪要拼 `EXT-X-MAP` 与段行，骨架见
+`app/services/utils/vod_playlist.py`）；`ts_to_ms` 供调用方把帧 ts 对齐到段键（recording 的
+队列标签）。解析方向不给域外：`parse_segment_name` 与 `_SEGMENT_RE` 留在包内（`_read` 用它
+读回清单条目），`parse_init_name` 已删除——媒体 token 改身份载荷后，外部没有"拿名字换身份"的
+需求了。
 
 **「有哪些段」只由清单回答。** 文件系统枚举（`iterdir` + 文件名正则）曾是并行的第二个入口，
 已整个从域里删除（2026-09-19）——留着就是第二个真源，而 `__all__` 拦不住包内误用。盘上有文件
@@ -97,8 +105,6 @@ from ._layout import (
     TRACKS,
     init_name,
     init_path,
-    parse_init_name,
-    parse_segment_name,
     playlist_path,
     segment_name,
     segment_path,
@@ -128,8 +134,6 @@ __all__ = [
     "init_path",
     "insert_segment",
     "iter_frames",
-    "parse_init_name",
-    "parse_segment_name",
     "list_segments",
     "playlist_path",
     "query_has_init",

@@ -115,14 +115,14 @@ def fake_pipeline(monkeypatch):
 class TestLayout:
     def test_segment_name_roundtrip(self):
         ref = _layout.SegmentRef(track="processed", ts_ms=1_700_000_123)
-        assert hls.parse_segment_name(_layout.segment_name(ref)) == ref
+        assert _layout.parse_segment_name(_layout.segment_name(ref)) == ref
         assert _layout.segment_name(ref) == "processed_segment_1700000123.mp4"
 
     def test_ts_roundtrip_closes_in_ms_domain(self):
         """T2：往返在 ms 域闭合，**不是**回到原始 float ts —— 向下取整是有意有损。"""
         ts = 1_700_000_000.0019
         ref = _layout.SegmentRef("raw", hls.ts_to_ms(ts))
-        assert hls.parse_segment_name(_layout.segment_name(ref)).ts_ms == 1_700_000_000_001
+        assert _layout.parse_segment_name(_layout.segment_name(ref)).ts_ms == 1_700_000_000_001
 
     @pytest.mark.parametrize(
         "ts, expected",
@@ -163,8 +163,8 @@ class TestLayout:
         ],
     )
     def test_parse_rejects_non_segment_names(self, name):
-        """L2：外部输入先经 parse 转结构，路径由结构重建 —— 逃逸结构上不可能。"""
-        assert hls.parse_segment_name(name) is None
+        """段名解析只服务域内读回清单条目：逃逸结构、非法 track 与非数字 ts 一律解不出。"""
+        assert _layout.parse_segment_name(name) is None
 
     def test_all_paths_land_in_hls_subdir(self, tmp_storage):
         ref = _layout.SegmentRef("raw", 42)
@@ -193,37 +193,21 @@ class TestLayout:
         assert not _hls_dir(tmp_storage).exists()
 
 
-class TestInitNameCodec:
-    """`init_name` ↔ `parse_init_name`（T1）—— L2 在 init 侧的执行形态。"""
+class TestInitNameBoundToPath:
+    """`init_name` 与 `init_path` 必须同键 —— 对外只剩"名字"，路径仍由域重建。
+
+    `parse_init_name` 已随媒体 token 改身份载荷删除（token 不再携带文件名），故这里钉住
+    "名字 ↔ 路径"的绑定，防止两者分家。
+    """
 
     @pytest.mark.parametrize("track", ["raw", "processed"])
-    def test_roundtrip(self, track):
-        assert hls.parse_init_name(hls.init_name(track)) == track
+    def test_init_path_ends_with_init_name(self, tmp_storage, track):
+        assert hls.init_path(RUN, track).name == hls.init_name(track)
 
-    @pytest.mark.parametrize(
-        "name",
-        [
-            "evil_init.mp4",          # ← endswith("init.mp4") 会放行它
-            "../raw_init.mp4",        # ← 同上
-            "/abs/raw_init.mp4",
-            "raw_init.mp4.bak",
-            "RAW_init.mp4",
-            "raw_init.MP4",
-            "raw_segment_1700.mp4",
-            "raw_playlist.m3u8",
-            "_init.mp4",
-            "",
-        ],
-    )
-    def test_rejects_everything_that_is_not_an_init_name(self, name):
-        """前两条正是本 parser 存在的理由：`/media/init/{token}` 解出的 filename 过去只经
-        `endswith("init.mp4")`，于是路径只能靠事后校验兜，而不是由结构重建。"""
-        assert hls.parse_init_name(name) is None
-
-    def test_init_path_is_rebuilt_from_parsed_track(self, tmp_storage):
-        """L2 的完整链条：外部字符串 → parse → track → 路径由结构重建。"""
-        track = hls.parse_init_name("processed_init.mp4")
-        assert hls.init_path(RUN, track).name == "processed_init.mp4"
+    @pytest.mark.parametrize("track", ["RAW", "raw ", "detection", ""])
+    def test_invalid_track_raises(self, track):
+        with pytest.raises(ValueError):
+            hls.init_name(track)
 
 
 # ---------------------------------------------------------------------------

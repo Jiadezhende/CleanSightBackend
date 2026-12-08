@@ -7,8 +7,9 @@
 
 路径函数的第一个参数是 `run: RunIdentity`（由调用方经 `runs.query` / `runs.allocate` 取得）。
 
-**身份键是 `SegmentRef(track, ts_ms)`**：外部字符串一律先 `parse_segment_name` 解成 ref，
-路径由 ref 重建，绝不进字符串拼接。
+**身份键是 `SegmentRef(track, ts_ms)`**：清单里的段名先 `parse_segment_name` 解成 ref，
+路径由 ref 重建，绝不进字符串拼接。**没有外部字符串入口**：HTTP token 装的是身份
+（track / ts_ms），名字只在域内生成与读回，不接外面传来的文件名。
 
 `ts_ms` 是**向下取整**到毫秒（按 ts 的精确值，不是 `int(ts * 1000)`）不是四舍五入：读侧
 `bisect_right - 1` 建立在「段名 ts ≤ 段内首帧 ts」之上，进位会让它落到前一段。
@@ -42,10 +43,9 @@ TRACKS: Tuple[str, ...] = ("raw", "processed")
 _SEGMENT_SUFFIX = ".mp4"
 _SIDECAR_SUFFIX = ".idx"
 
-# 段名 / init 名格式，同时是 parse_* 的校验器：斜杠、`..`、绝对路径、非法 track、非数字 ts
-# 一律匹配不上。**不能用 `endswith("init.mp4")` 顶替**——那会放行 `evil_init.mp4`。
+# 段名格式，同时是 `parse_segment_name` 的校验器：斜杠、`..`、绝对路径、非法 track、非数字 ts
+# 一律匹配不上。解析方向只服务域内读回清单条目，不接外部字符串。
 _SEGMENT_RE = re.compile(r"^(?P<track>raw|processed)_segment_(?P<ts_ms>\d+)\.mp4$")
-_INIT_RE = re.compile(r"^(?P<track>raw|processed)_init\.mp4$")
 
 
 def domain_dir(run: RunIdentity, *, create: bool = False) -> Path:
@@ -57,7 +57,8 @@ def domain_dir(run: RunIdentity, *, create: bool = False) -> Path:
 
 
 def require_track(track: str) -> str:
-    """校验轨道名，返回原值；非法抛 `ValueError`。
+    """校验轨道名，返回原值；非法抛 `ValueError`。**包内公开、不出包**（facade 的 `__all__`
+    不含它）。
 
     不给默认轨道：写错轨会静默写进另一条 playlist（两轨都合法），产物齐全、无一端报错，
     只是回放时 raw 里混进了渲染画面。
@@ -77,12 +78,19 @@ def ts_to_ms(ts: float) -> int:
 
 
 def segment_name(ref: SegmentRef) -> str:
-    """`SegmentRef` → 段文件名（`parse_segment_name` 的逆运算）。"""
+    """`SegmentRef` → 段文件名（域内 `parse_segment_name` 的逆运算）。
+
+    域外只在装配 VOD 清单时用它（段行 URI 是裸文件名）；定位仍走 `segment_path`。
+    """
     return f"{require_track(ref.track)}_segment_{int(ref.ts_ms)}{_SEGMENT_SUFFIX}"
 
 
 def parse_segment_name(name: str) -> Optional[SegmentRef]:
-    """段文件名 → `SegmentRef`；不是合法段名返回 `None`（不抛——枚举目录时"不是段"是常态）。"""
+    """段文件名 → `SegmentRef`；不是合法段名返回 `None`。
+
+    只服务域内读回自己写的清单条目，不出包：外部没有拿名字换身份的需求。不抛——清单里
+    可能有手写条目或别的轨的段名，读侧跳过即可。
+    """
     m = _SEGMENT_RE.match(name)
     if m is None:
         return None
@@ -110,20 +118,12 @@ def init_path(run: RunIdentity, track: str) -> Path:
 
 
 def init_name(track: str) -> str:
-    """init 段的**文件名**——playlist 的 `EXT-X-MAP:URI` 写的是它，不是绝对路径。"""
-    return f"{require_track(track)}_init.mp4"
+    """init 段的**文件名**——playlist 的 `EXT-X-MAP:URI` 写的是它，不是绝对路径。
 
-
-def parse_init_name(name: str) -> Optional[str]:
-    """init 文件名 → track；不是合法 init 名返回 `None`（`init_name` 的逆运算）。
-
-    用法是校验外部来的名字（`/media/init/{token}` 解出的 filename）：拿到 track 后回头走
-    `init_path`，路径由结构重建，外部字符串从不进入拼接。
+    域外用它是装配 VOD 清单（lab 导出/裁剪：`EXT-X-MAP` 是裸文件名，按清单自身目录解析）；
+    定位仍走 `init_path`。媒体 token 不携带它——token 装的是身份。
     """
-    m = _INIT_RE.match(name)
-    if m is None:
-        return None
-    return m.group("track")
+    return f"{require_track(track)}_init.mp4"
 
 
 def playlist_path(run: RunIdentity, track: str) -> Path:

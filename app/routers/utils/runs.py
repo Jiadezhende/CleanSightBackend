@@ -57,7 +57,10 @@ def resolve_timeline(
 
 
 def resolve_media_run(payload: MediaTokenPayload) -> RunIdentity:
-    """token 锁定的 run（缺 `run_id` 的旧 token 按最新可见 run）；run 已回收或不存在 → 404。
+    """token 锁定的 run；token 不带 `run_id` 时按最新可见 run 解析。run 已回收或不存在 → 404。
+
+    `sign` 允许不传 `run_id`（媒体路由据此回落）。上一版载荷里的文件名已不再编码身份，换版后
+    旧 token 不可能通过校验，故这条回落只剩"签发侧主动不锁定"这一种来源。
 
     不并进 `resolve_run`：媒体路由对「run 不在」一律回 `HTTPException` 的
     "Media file not found"，不分点名 / 缺省，也不走 `NotFoundError` 的结构化错误体。
