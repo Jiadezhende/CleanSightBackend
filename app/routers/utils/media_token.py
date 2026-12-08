@@ -2,7 +2,9 @@
 媒体访问 token：HMAC-SHA256 + 短 TTL 签名
 
 设计目标：
-- /media/{kind}/{token} 路由不暴露文件系统路径，token 编码 task_id/step_id/run_id/filename/expiry
+- /media/{kind}/{token} 路由不暴露文件系统路径；token 编码的是**领域身份**
+  （task_id / step_id / run_id / kind / track / ts_ms），不是文件名——命名规则留在
+  `app.storage.hls` 域内，协议不随落盘命名变化
 - 默认 TTL 300s，避免被无限期分发
 - 不引入外部缓存：服务端仅做 HMAC 校验，无 token 黑名单
 - secret 来自 settings.media_token_secret；为空时启动一次后随机生成进程内临时 secret，
@@ -10,8 +12,10 @@
 
 Token 结构：
     payload_b64.signature_b64
-    payload = JSON({"t": task_id, "s": step_id, "r": run_id, "f": filename, "k": kind, "e": expiry_epoch})
-    "r" 可选：缺省时媒体路由按该 step 最新可见 run 解析（兼容不带它签发的 token）
+    payload = JSON({"t": task_id, "s": step_id, "r": run_id, "k": kind,
+                    "track": track, "ts_ms": 段首帧墙钟毫秒, "e": expiry_epoch})
+    "r" 可选：缺省时媒体路由按该 step 最新可见 run 解析
+    "ts_ms" 只在 kind="segment" 时出现；init 段没有段身份
     signature = HMAC-SHA256(secret, payload_bytes)
 """
 
@@ -34,18 +38,22 @@ _VALID_KINDS = ("segment", "init")
 
 
 class MediaTokenError(Exception):
-    """token 校验失败基类（签名不符 / 过期 / 解码失败）"""
+    """token 校验失败基类（签名不符 / 过期 / 解码失败 / 载荷形状非法）"""
 
 
 @dataclass(frozen=True)
 class MediaTokenPayload:
-    """已校验通过的 token 载荷"""
+    """已校验通过的 token 载荷 —— 装领域身份，不是文件名。
+
+    `ts_ms` 只在 `kind="segment"` 时有值（段身份的另一半）；init 段不携带。
+    """
 
     task_id: int
     step_id: int
-    filename: str
     kind: str
+    track: str
     expiry: int
+    ts_ms: Optional[int] = None
     run_id: Optional[int] = None
 
 
@@ -117,8 +125,10 @@ class MediaToken:
         self,
         task_id: int,
         step_id: int,
-        filename: str,
         kind: MediaKind,
+        *,
+        track: str,
+        ts_ms: Optional[int] = None,
         ttl: Optional[int] = None,
         now: Optional[int] = None,
         run_id: Optional[int] = None,
@@ -128,21 +138,30 @@ class MediaToken:
         Args:
             task_id: 任务 id
             step_id: 洗消步骤 id（来自 clean_task.current_step 转 int）
-            filename: 媒体文件名（不含路径，如 "processed_segment_1700000000000000.mp4"）
             kind: "segment" 或 "init"
+            track: 轨道身份（"raw" / "processed"）。本模块只校验形状，
+                是否属于本域由消费侧按白名单判断
+            ts_ms: 段首帧墙钟毫秒（向下取整）。`kind="segment"` 必填且非负；
+                `kind="init"` 不得传——init 没有段身份
             ttl: 有效期（秒），默认取构造时的 default_ttl
             now: 当前时间（epoch 秒，用于测试注入）
             run_id: 锁定哪个 run；None 时不写进 payload（消费方按最新可见 run 解析）
 
         Returns:
             URL-safe token 字符串
+
+        Raises:
+            ValueError: kind / track / ts_ms 形状非法，或 ttl <= 0
         """
         if kind not in _VALID_KINDS:
             raise ValueError(f"Invalid kind: {kind!r}, expected one of {_VALID_KINDS}")
-        if not filename:
-            raise ValueError("filename must be non-empty")
-        if "/" in filename or "\\" in filename or filename in (".", ".."):
-            raise ValueError(f"Invalid filename (path traversal denied): {filename!r}")
+        if not isinstance(track, str) or not track:
+            raise ValueError("track must be a non-empty string")
+        if kind == "segment":
+            if not isinstance(ts_ms, int) or ts_ms < 0:
+                raise ValueError("segment token requires a non-negative ts_ms")
+        elif ts_ms is not None:
+            raise ValueError("init token must not carry ts_ms")
 
         effective_ttl = ttl if ttl is not None else self._default_ttl
         if effective_ttl <= 0:
@@ -154,10 +173,12 @@ class MediaToken:
         payload = {
             "t": int(task_id),
             "s": int(step_id),
-            "f": filename,
             "k": kind,
+            "track": track,
             "e": expiry,
         }
+        if ts_ms is not None:
+            payload["ts_ms"] = int(ts_ms)
         if run_id is not None:
             payload["r"] = int(run_id)
         payload_bytes = json.dumps(
@@ -181,7 +202,7 @@ class MediaToken:
             now: 当前时间（epoch 秒，测试注入）
 
         Raises:
-            MediaTokenError: 格式错误 / 签名不符 / 已过期
+            MediaTokenError: 格式错误 / 签名不符 / 已过期 / 载荷形状非法
         """
         if not token or "." not in token:
             raise MediaTokenError("Malformed token")
@@ -202,7 +223,7 @@ class MediaToken:
         except (UnicodeDecodeError, json.JSONDecodeError) as e:
             raise MediaTokenError(f"Payload decode failed: {e}") from e
 
-        for k in ("t", "s", "f", "k", "e"):
+        for k in ("t", "s", "k", "e", "track"):
             if k not in payload:
                 raise MediaTokenError(f"Missing field: {k}")
 
@@ -210,14 +231,28 @@ class MediaToken:
         if int(payload["e"]) <= current:
             raise MediaTokenError("Token expired")
 
-        if kind is not None and payload["k"] != kind:
-            raise MediaTokenError(f"Kind mismatch: expected {kind}, got {payload['k']}")
+        token_kind = payload["k"]
+        if token_kind not in _VALID_KINDS:
+            raise MediaTokenError(f"Unknown kind: {token_kind!r}")
+        if kind is not None and token_kind != kind:
+            raise MediaTokenError(f"Kind mismatch: expected {kind}, got {token_kind}")
+
+        # kind → 字段集合唯一：段必须有非负 ts_ms，init 不得携带
+        ts_ms: Optional[int] = None
+        if token_kind == "segment":
+            value = payload.get("ts_ms")
+            if not isinstance(value, int) or value < 0:
+                raise MediaTokenError("segment token requires a non-negative ts_ms")
+            ts_ms = value
+        elif "ts_ms" in payload:
+            raise MediaTokenError("init token must not carry ts_ms")
 
         return MediaTokenPayload(
             task_id=int(payload["t"]),
             step_id=int(payload["s"]),
-            filename=str(payload["f"]),
-            kind=str(payload["k"]),
+            kind=str(token_kind),
+            track=str(payload["track"]),
+            ts_ms=ts_ms,
             expiry=int(payload["e"]),
             run_id=int(payload["r"]) if payload.get("r") is not None else None,
         )

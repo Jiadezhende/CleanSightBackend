@@ -82,7 +82,8 @@ def _build_vod_playlist(request: Request, run: RunIdentity, track: str) -> str:
             detail={
                 "error": "HLS init segment missing",
                 "detail": (
-                    f"{track}_init.mp4 not found for task {task_id} step {step_id}. "
+                    f"{hls.init_path(run, track).name} not found for "
+                    f"task {task_id} step {step_id}. "
                     "The first segment is still transcoding; it cannot be played back yet."
                 ),
             },
@@ -91,20 +92,21 @@ def _build_vod_playlist(request: Request, run: RunIdentity, track: str) -> str:
     base_url = str(request.base_url).rstrip("/")
     signer = MediaToken.default()
 
-    # 清单里所有 token 都锁同一个 run：播放途中换代，段与 init 仍取自签发时解析的这个 run
+    # 清单里所有 token 都锁同一个 run：播放途中换代，段与 init 仍取自签发时解析的这个 run。
+    # token 装的是身份（track / ts_ms），不是文件名——命名规则只在 hls 域内。
     init_token = signer.sign(
-        task_id=task_id, step_id=step_id, filename=hls.init_name(track), kind="init",
-        run_id=run.run_id,
+        task_id, step_id, "init", track=track, run_id=run.run_id,
     )
     entries = [
         VodEntry(
             uri=(
                 f"{base_url}/media/segment/"
                 + signer.sign(
-                    task_id=task_id,
-                    step_id=step_id,
-                    filename=hls.segment_name(s.ref),
-                    kind="segment",
+                    task_id,
+                    step_id,
+                    "segment",
+                    track=s.ref.track,
+                    ts_ms=s.ref.ts_ms,
                     run_id=run.run_id,
                 )
             ),

@@ -5,7 +5,7 @@
 - /traceback/task/{id}/playlist.m3u8：必填 step_id，动态 VOD 生成
 - /traceback/task/{id}/timeline：必填 step_id，仅返回该 step 的事件
 - /media/segment/{token}：合法 token 下载，伪造 token 拒绝
-- 路径穿越防御（判据是 `hls.parse_*_name` 解不解得出身份键，不是事后 `relative_to`）
+- token 只装身份：非法 track → 400；载荷形状错（缺 track / 段缺 ts_ms / init 带 ts_ms）→ 403
 
 落盘约定：{root}/{task_id}/{step_id}/{run_id}/hls/（`app.storage.hls` 域）
 """
@@ -17,6 +17,7 @@ import json
 import shutil
 import time
 from types import SimpleNamespace
+from typing import Optional
 
 import pytest
 import pytest_asyncio
@@ -51,16 +52,8 @@ def _seed_task(task_id: int, step_id: int, ts_ms_list, write_init=True):
     return d
 
 
-def _forge_token(task_id: int, step_id: int, filename: str, kind: str, ttl: int = 300):
-    """绕过 `MediaToken.sign` 的文件名校验直接签一个 token。
-
-    签发侧本来就拦 `/`、`\\`、`..`，所以这种 token 只可能来自伪造；路由必须自己也拦得住
-    （纵深防御：签发与消费是两处独立的把关点）。
-    """
-    payload = {
-        "t": task_id, "s": step_id, "f": filename, "k": kind,
-        "e": int(time.time()) + ttl,
-    }
+def _raw_token(payload: dict) -> str:
+    """按给定 payload 直接签名 —— 绕过 `sign` 的形状校验，用于伪造载荷。"""
     payload_bytes = json.dumps(
         payload, separators=(",", ":"), ensure_ascii=False, sort_keys=True
     ).encode("utf-8")
@@ -70,6 +63,26 @@ def _forge_token(task_id: int, step_id: int, filename: str, kind: str, ttl: int 
         return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
     return f"{_b64(payload_bytes)}.{_b64(sig)}"
+
+
+def _forge_token(
+    task_id: int,
+    step_id: int,
+    kind: str,
+    track: str,
+    ts_ms: Optional[int] = None,
+    ttl: int = 300,
+):
+    """绕过 `MediaToken.sign` 的形状校验直接签一个 token。
+
+    签发侧已拦非法 track、段缺 ts_ms、init 带 ts_ms，所以这种 token 只可能来自伪造；
+    路由必须自己也拦得住（纵深防御：签发与消费是两处独立的把关点）。
+    """
+    payload = {"t": task_id, "s": step_id, "k": kind, "track": track,
+               "e": int(time.time()) + ttl}
+    if ts_ms is not None:
+        payload["ts_ms"] = ts_ms
+    return _raw_token(payload)
 
 
 @pytest.fixture
@@ -428,8 +441,7 @@ async def test_media_segment_with_valid_token(client, media_root):
     expected = (d / "processed_segment_1000.mp4").read_bytes()
 
     token = MediaToken.default().sign(
-        task_id=10, step_id=1,
-        filename="processed_segment_1000.mp4", kind="segment",
+        task_id=10, step_id=1, kind="segment", track="processed", ts_ms=1_000,
     )
     resp = await client.get(f"/media/segment/{token}")
     assert resp.status_code == 200
@@ -447,9 +459,7 @@ async def test_media_segment_invalid_token_rejected(client, media_root):
 async def test_media_segment_kind_mismatch_rejected(client, media_root):
     _seed_task(task_id=10, step_id=1, ts_ms_list=[1_000])
     # 用 init kind 签发，但访问 segment 路由
-    token = MediaToken.default().sign(
-        10, 1, "init.mp4", kind="init"
-    )
+    token = MediaToken.default().sign(10, 1, "init", track="raw")
     resp = await client.get(f"/media/segment/{token}")
     assert resp.status_code == 403
 
@@ -458,7 +468,7 @@ async def test_media_segment_kind_mismatch_rejected(client, media_root):
 async def test_media_segment_missing_file_returns_404(client, media_root):
     # 签发指向不存在文件的 token
     token = MediaToken.default().sign(
-        999, 1, "processed_segment_1.mp4", kind="segment"
+        999, 1, "segment", track="processed", ts_ms=1
     )
     resp = await client.get(f"/media/segment/{token}")
     assert resp.status_code == 404
@@ -466,17 +476,17 @@ async def test_media_segment_missing_file_returns_404(client, media_root):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "filename",
-    ["../../etc/passwd", "..\\..\\windows\\win.ini", "..", "raw_playlist.m3u8"],
+    "track",
+    ["../../etc/passwd", "RAW", "", "processed "],
 )
-async def test_media_segment_rejects_non_segment_names(client, media_root, filename):
-    """段名解不出 `SegmentRef` → 400，**不是 404**。
+async def test_media_segment_rejects_unknown_track(client, media_root, track):
+    """track 不在白名单 → 400，**不是 404**。
 
-    路径由 `hls.segment_path(ref)` 按结构重建，外部字符串根本不进入拼接，所以穿越串
-    连"文件不存在"都到不了——它在解析那一步就被判死。400 而非 404 也更诚实：请求本身
-    非法，不是资源缺失。
+    token 里的 track 只是身份值，路径由 `hls.segment_path` 按结构重建；非法值在白名单
+    那一步就被判死，连"文件不存在"都到不了。400 而非 404 也更诚实：请求本身非法，
+    不是资源缺失。
     """
-    token = _forge_token(10, 1, filename, kind="segment")
+    token = _forge_token(10, 1, "segment", track, ts_ms=1_000)
     resp = await client.get(f"/media/segment/{token}")
     assert resp.status_code == 400
 
@@ -492,7 +502,7 @@ async def test_media_init_with_valid_token(client, media_root):
     expected = (d / "raw_init.mp4").read_bytes()
 
     token = MediaToken.default().sign(
-        task_id=10, step_id=1, filename="raw_init.mp4", kind="init",
+        task_id=10, step_id=1, kind="init", track="raw",
     )
     resp = await client.get(f"/media/init/{token}")
     assert resp.status_code == 200
@@ -505,7 +515,7 @@ async def test_media_init_kind_mismatch_rejected(client, media_root):
     """segment kind 的 token 不能从 /media/init 拿数据。"""
     _seed_task(task_id=10, step_id=1, ts_ms_list=[1_000])
     token = MediaToken.default().sign(
-        10, 1, "init.mp4", kind="segment",
+        10, 1, "segment", track="raw", ts_ms=1_000,
     )
     resp = await client.get(f"/media/init/{token}")
     assert resp.status_code == 403
@@ -513,22 +523,45 @@ async def test_media_init_kind_mismatch_rejected(client, media_root):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "filename",
-    ["evil_init.mp4", "init.mp4", "_init.mp4", "processed_segment_1000.mp4"],
+    "track",
+    ["evil_init.mp4", "init.mp4", "", "RAW"],
 )
-async def test_media_init_rejects_lookalike_init_names(client, media_root, filename):
-    """`evil_init.mp4` 必须 400 —— 这是 `endswith("init.mp4")` 放行、
-    `hls.parse_init_name` 拦下的那一类名字（判据是完整匹配 `{raw|processed}_init.mp4`）。
+async def test_media_init_rejects_unknown_track(client, media_root, track):
+    """track 不是白名单值 → 400。
 
-    裸 `init.mp4` 同样不合法：两轨各有各的 init，不带 track 前缀的名字指不出任何一份。
-    段名也不行：init kind 的 token 不能借此读其它 mp4 段。
+    以前这里拦的是"长得像 init 的名字"（`evil_init.mp4` / 裸 `init.mp4`）；现在名字根本
+    不进协议，拦的是身份值本身——它指不出任何一条轨。
     """
     hls_dir = _seed_task(task_id=11, step_id=1, ts_ms_list=[1_000])
     (hls_dir / "evil_init.mp4").write_bytes(b"pwned")
 
-    token = MediaToken.default().sign(11, 1, filename, kind="init")
+    token = _forge_token(11, 1, "init", track)
     resp = await client.get(f"/media/init/{token}")
     assert resp.status_code == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path_kind,payload",
+    [
+        # 段 token 缺 ts_ms
+        ("segment", {"k": "segment", "track": "raw"}),
+        # 段 token 的 ts_ms 为负
+        ("segment", {"k": "segment", "track": "raw", "ts_ms": -5}),
+        # init token 多带 ts_ms
+        ("init", {"k": "init", "track": "raw", "ts_ms": 1_000}),
+        # 旧版载荷形态：带 filename、无 track（换版后在途 token）
+        ("init", {"k": "init", "f": "raw_init.mp4"}),
+    ],
+)
+async def test_media_malformed_payload_rejected(client, media_root, path_kind, payload):
+    """签名有效但载荷形状非法 → 403（token 本身不可信，不是资源缺失）。"""
+    _seed_task(task_id=12, step_id=1, ts_ms_list=[1_000])
+    body = {"t": 12, "s": 1, "e": int(time.time()) + 300}
+    body.update(payload)
+    token = _raw_token(body)
+    resp = await client.get(f"/media/{path_kind}/{token}")
+    assert resp.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -539,7 +572,7 @@ async def test_media_init_missing_file_returns_404(client, media_root):
         ts_ms_list=[1_000], write_init=False,
     )
     token = MediaToken.default().sign(
-        11, 1, "raw_init.mp4", kind="init",
+        11, 1, "init", track="raw",
     )
     resp = await client.get(f"/media/init/{token}")
     assert resp.status_code == 404
@@ -621,7 +654,7 @@ async def test_playlist_tokens_lock_the_run(client, media_root):
 
     payload = MediaToken.default().verify(token, kind="segment")
     assert payload.run_id == a.run_id
-    assert payload.filename == hls.segment_name(hls.SegmentRef("raw", a.run_id))
+    assert (payload.track, payload.ts_ms) == ("raw", a.run_id)
     assert (await client.get(f"/media/segment/{token}")).status_code == 200
 
     shutil.rmtree(_root.run_path(a))
@@ -630,10 +663,10 @@ async def test_playlist_tokens_lock_the_run(client, media_root):
 
 @pytest.mark.asyncio
 async def test_token_without_run_id_resolves_the_latest_visible_run(client, media_root):
-    """上线前签发的 token 没有 run_id：按最新可见 run 解析，不因缺字段校验失败。"""
+    """token 可以不带 run_id：按最新可见 run 解析，不因缺该字段校验失败。"""
     _, b = _seed_two_runs(9)
     token = MediaToken.default().sign(
-        9, 1, hls.segment_name(hls.SegmentRef("raw", b.run_id)), kind="segment",
+        9, 1, "segment", track="raw", ts_ms=b.run_id,
     )
     assert MediaToken.default().verify(token, kind="segment").run_id is None
     assert (await client.get(f"/media/segment/{token}")).status_code == 200
