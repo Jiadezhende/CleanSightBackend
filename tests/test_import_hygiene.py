@@ -92,8 +92,13 @@ BUDGET = {
     # 但**本门禁验不到这一点** —— 见上方 BUDGET 开头的 ⚠ 段。
     "app.storage.hls._read":    (set(), 0.40),
     "app.storage.hls.types":    (set(), 0.40),
-    # 媒体轴（MediaTimeline / PlacedSegment）：源码 stdlib + `.types`，不碰盘；同上量的是 facade
+    # 媒体轴（MediaTimeline / PlacedSegment / 断流判定）：源码 stdlib + `.types`，不碰盘；同上量的是 facade
     "app.storage.hls._timeline": (set(), 0.40),
+    # 导出执行（整轨转封装 / 区间裁剪）：`subprocess` / `tempfile` / `shutil` 都是 stdlib，
+    # `app.settings` 只在 `_ffmpeg_bin()` 函数体内读——挪到模块级会让 facade 导入即实例化配置。
+    "app.storage.hls._export":  (set(), 0.40),   # stdlib + `.types`（ffmpeg 是运行时依赖，D5）
+    # VOD 清单文本：stdlib only（math / datetime / typing）
+    "app.storage.hls._vod":     (set(), 0.40),
     # 服务层工具包。标记型 __init__（零 re-export），故这条盯的只是它自己；每个成员模块
     # 另行登记，由 test_layer_package_modules_are_all_budgeted 强制。
     # 平台 DB 只读层。包根标记型；其余三条都经 `database` 拉起 sqlalchemy + psycopg2 + settings

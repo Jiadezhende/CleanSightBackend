@@ -3,13 +3,16 @@
     tl = hls.query_timeline(run, "raw")      # 读清单并展开（`_read.py`）
     tl.wall_ms_at(12_345)                    # 媒体刻度 → 绝对墙钟
     tl.media_ms_at(ts_ms)                    # 绝对墙钟 → 媒体刻度（告警标记落点用它）
-    tl.select(a, b).wall_gaps()              # 这段区间里相邻段的墙钟空隙（不带阈值）
+    first_gap(tl.select(a, b))               # 这段区间里有没有真实断流 → (前段, 后段, 空洞 ms)
+    tl.wall_gaps()                           # 相邻段的墙钟空隙（不带阈值）
 
 **媒体轴是压紧的墙钟**：断流那段时间在它上面宽度为零。所以 `首段墙钟 + 媒体刻度` 这个换算
 只在从没断过流时成立，别在调用侧自己凑——换算要清单，只有本模块有。推导与三个同源表示见
 `docs/update/20260919_VIDEO_TIMEBASE_SELECTION.md` §1、§5.3。
 
-「多大的空隙算断流」不是盘上事实，阈值与判定在 `app/services/utils/media_timeline.py`。
+**「多大的空隙算断流」不是盘上事实，是本层的导出契约**：区间导出拒绝跨真实断流的区间，
+回放时间轴按同一判据报 `range_gap` / `gap_total_ms`。阈值与判定在本文件末尾；服务层的
+`app/services/utils/media_timeline.py` 是调用方迁移完成前的同值副本，届时删除。
 
 依赖上界：stdlib + `.types`（本模块不碰盘）。
 """
@@ -17,7 +20,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-from typing import Iterator, List, NamedTuple, Tuple
+from typing import Iterator, List, NamedTuple, Optional, Tuple
 
 from .types import Segment
 
@@ -136,3 +139,49 @@ class MediaTimeline:
         """
         for cur, nxt in zip(self._placed, self._placed[1:]):
             yield cur, nxt, nxt.wall_start_ms - cur.wall_end_ms
+
+
+# ---------------------------------------------------------------------------
+# 断流判定：相邻段的墙钟空隙超过阈值即算一次真实录制停顿
+# ---------------------------------------------------------------------------
+
+# 判为"真实录制停顿"的相邻段间隙下限。
+#
+# **保守护栏，不是精确判据。** 下界：正常段边界的残差是帧间隔量级——`EXTINF = N/eff_fps` 比
+# 段的墙钟跨度多整一个帧间隔，正好抵掉跨边界那一次，于是残差是「本次帧间隔 − 段内平均帧间
+# 隔」，典型 ≈0、尾部几十 ms。上界：能触发重连的断流 = decoder 进程退出 → 健康检查发现
+# （`check_interval` 1s 内）→ respawn → RTSP 重连，量级是秒。
+#
+# 0.5s 落在这一到两个数量级的空当里，且**不随段长或 fps 变**。精确判据要等空洞轮
+# （那时 health_monitor 会声明断点真值）。
+GAP_THRESHOLD_MS = 500
+
+
+def gaps(tl: MediaTimeline) -> Iterator[Tuple[PlacedSegment, PlacedSegment, int]]:
+    """每一处真实录制停顿 `(前段, 后段, 空洞 ms)`，按时序。断点在媒体轴上的位置 = 后段的 `media_start_ms`。"""
+    for cur, nxt, gap_ms in tl.wall_gaps():
+        if gap_ms > GAP_THRESHOLD_MS:
+            yield cur, nxt, gap_ms
+
+
+def first_gap(tl: MediaTimeline) -> Optional[Tuple[PlacedSegment, PlacedSegment, int]]:
+    """第一处真实录制停顿，`(前段, 后段, 空洞 ms)`；没有则 `None`。
+
+        gap = 下一段起点 − (本段起点 + EXTINF)
+
+    两项都是真值：起点是文件名里的实测墙钟，EXTINF 是清单里的段媒体时长。fps 漂移天然
+    被吸收——漂移同时压低 `eff_fps` 与段内帧数，`EXTINF = N/eff_fps` 跟着变长。
+    """
+    for gap in gaps(tl):
+        return gap
+    return None
+
+
+def total_gap_ms(tl: MediaTimeline) -> int:
+    """本轨累计断流时长（所有超阈值空隙之和）。没有空洞则 0。
+
+    **别用 `墙钟跨度 − Σ EXTINF` 去凑。** 回放时间轴的 `duration_ms` 取**双轨并集**的墙钟
+    跨度，Σ EXTINF 是**单轨**的，差值里混着「两轨起止不对齐」这一项——推理起步晚于取流时
+    processed 首段本就晚于 raw 首段，零断流的 step 也会算出一个假空洞。
+    """
+    return sum(gap_ms for _, _, gap_ms in gaps(tl))
