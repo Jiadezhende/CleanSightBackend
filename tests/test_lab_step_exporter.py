@@ -27,6 +27,7 @@ from app.services.lab.step_exporter import (
     StepExportNoSegments,
 )
 from app.storage import hls
+from app.storage.hls import _layout
 from factories import make_run, seed_hls_segments
 
 TASK_ID = 1
@@ -121,7 +122,7 @@ class TestErrorMapping:
         "domain_error, expected",
         [
             (hls.ExportNoSegments("No raw segments"), StepExportNoSegments),
-            (hls.ExportInitMissing("raw track's init segment is missing"), StepExportInitMissing),
+            (hls.InitMissing("raw track's init segment is missing"), StepExportInitMissing),
             (hls.ExportSegmentMissing("segment gone"), StepExportError),
             (hls.ExportExecutionError("ffmpeg failed"), StepExportError),
         ],
@@ -155,7 +156,7 @@ class TestErrorMapping:
         run = make_run(TASK_ID, STEP_ID)
         for ts in (TS0, TS1):
             hls.segment_path(run, hls.SegmentRef("raw", ts), create=True).write_bytes(b"fake")
-        hls.init_path(run, "raw").write_bytes(b"fake-init")
+        _layout.init_path(run, "raw").write_bytes(b"fake-init")
         hls.playlist_path(run, "raw").write_text("#EXTM3U\n", encoding="utf-8")
 
         with pytest.raises(StepExportNoSegments, match="No raw segments"):

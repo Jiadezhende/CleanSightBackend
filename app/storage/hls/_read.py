@@ -5,10 +5,15 @@
     query_timeline(run, track)              该轨展开成媒体轴 → MediaTimeline（换算见 `_timeline`）
     query_span(run, tracks)                 若干轨的段在墙钟上的跨度 → HlsSpan / None
     query_has_segments(run, track)          该轨有没有段
-    query_has_init(run, track)              该轨的 init 段在不在盘上
+    query_init(run, track)                  该轨 init 段的**已校验存在**路径（缺则抛 InitMissing）
 
 前两个同源、同返回类型（`List[Segment]`），后者只是前者加一次区间切片；`query_*` 都建立在
-`list_segments` 上（`query_has_init` 除外：init 不进清单）。
+`list_segments` 上（`query_init` 除外：init 不进清单）。
+
+**`query_init` 是唯一一条会抛异常的读侧查询**：缺 init 是格式事实（fMP4 fragment 没有 codec
+init 就解不了码），不是业务判断；所有消费方（回放清单、媒体交付、导出、解码）都需要一个
+真实存在的文件，故由本函数统一用 `is_file()` 判定并给出失败原因。文案只带 task / step /
+track——文件名是落盘实现细节，调用方无法据此分支。
 
 **「有哪些段」只由清单回答**，盘上有文件不算数：在途段与登记失败的段喂给下游是 hls.js
 缓冲洞或 ffmpeg 静默截短（`docs/kb/DESIGN_SEGMENT_CONCAT.md` §5.3）。代价（未登记段的帧
@@ -23,6 +28,7 @@ from __future__ import annotations
 
 import logging
 from bisect import bisect_right
+from pathlib import Path
 from typing import List, Optional, Sequence
 
 from app.types.run import RunIdentity
@@ -182,10 +188,24 @@ def query_has_segments(run: RunIdentity, track: str) -> bool:
     return bool(list_segments(run, track))
 
 
-def query_has_init(run: RunIdentity, track: str) -> bool:
-    """该轨的 init 段在不在盘上。要路径本身的调用方用 `init_path`。
+class InitMissing(Exception):
+    """缺该轨 init 段：fMP4 fragment 没有 codec init，无法解码 / 导出。"""
+
+
+def query_init(run: RunIdentity, track: str) -> Path:
+    """该轨 init 段的**已校验存在**路径。缺文件抛 `InitMissing`。
+
+    判据是 `is_file()` 而不是 `exists()`：同名目录、悬空链接都不算 init。
 
     Raises:
+        InitMissing: 文件不在盘上（首段仍在编码，或产物被回收）。
         ValueError: track 非法。
     """
-    return _layout.init_path(run, track).exists()
+    path = _layout.init_path(run, track)
+    if not path.is_file():
+        raise InitMissing(
+            f"The {track} track's init segment is missing for task {run.task_id} "
+            f"step {run.step_id}. The first segment is still transcoding; it is not "
+            "available yet."
+        )
+    return path

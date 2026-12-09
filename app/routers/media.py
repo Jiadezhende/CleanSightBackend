@@ -12,8 +12,9 @@ Token 校验由 MediaToken（HMAC-SHA256 + 短 TTL）完成。
 
 **token 里没有外部字符串**：载荷是领域身份（`track` / `ts_ms`），由 `MediaToken` 验签并校验
 形状，`track` 再经 `hls.TRACKS` 白名单确认，非法即 400；路径一律由 `hls.segment_path` /
-`hls.init_path` 按落盘结构重建。故这里没有 `relative_to(base)` 那类事后越界检查——能拼出来的
-路径只可能落在该 run 的 `hls/` 域目录里。
+`hls.query_init` 按落盘结构重建。故这里没有 `relative_to(base)` 那类事后越界检查——能拼出来的
+路径只可能落在该 run 的 `hls/` 域目录里。`query_init` 只返回已确认存在的 init 路径；缺文件
+由它抛 `InitMissing`，本层映射成与其他媒体文件一致的 404。
 
 run 取自 token 的 `run_id`（签发清单时锁定）；token 不带它时按最新可见 run 解析。run 已被
 回收 → 404。
@@ -98,7 +99,10 @@ async def get_init(token: str = PathParam(..., description="media init segment t
             "Token does not point to a valid track",
         )
 
-    path = _existing_file(hls.init_path(resolve_media_run(payload), payload.track))
+    try:
+        path = hls.query_init(resolve_media_run(payload), payload.track)
+    except hls.InitMissing:
+        raise HTTPException(status_code=404, detail="Media file not found") from None
     return FileResponse(
         path=str(path),
         media_type="video/mp4",

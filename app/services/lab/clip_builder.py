@@ -214,6 +214,7 @@ class ClipBuilder:
 
             ExportRangeGapError   → ClipRangeGapError        range_gap
             ExportNoSegments      → ClipRangeOutOfBoundsError range_out_of_bounds
+            InitMissing           → ClipBuildError            ffmpeg_failed
             其余 ExportError      → ClipBuildError            ffmpeg_failed
 
         `ExportNoSegments` 走"出界"这一档：区间与任何已登记段都不相交，与空窗口同义。
@@ -231,5 +232,7 @@ class ClipBuilder:
             raise ClipRangeGapError(str(e)) from e
         except hls.ExportNoSegments as e:
             raise ClipRangeOutOfBoundsError(str(e)) from e
+        except hls.InitMissing as e:
+            raise ClipBuildError(str(e)) from e
         except hls.ExportError as e:
             raise ClipBuildError(str(e)) from e

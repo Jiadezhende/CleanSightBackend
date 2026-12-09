@@ -46,6 +46,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from app.types.frame import Frame
 from app.settings import settings
 from app.storage import hls, runs
+from app.storage.hls import _layout
 
 # ---------------------------------------------------------------------------
 # 测试数据参数
@@ -96,7 +97,7 @@ def ts_of(gid: int) -> float:
 
 def hls_dir(task_id: int) -> Path:
     """本测试的落盘目录 —— 该 step 最新可见 run 的 `hls/`。"""
-    return hls.init_path(runs.query(task_id, STEP_ID), "raw").parent
+    return _layout.init_path(runs.query(task_id, STEP_ID), "raw").parent
 
 
 def seed(task_id: int) -> None:

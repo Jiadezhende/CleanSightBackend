@@ -21,7 +21,7 @@
     ① 段容器   SegmentRef / Segment
                list_segments            **段枚举的唯一入口**：段 + EXTINF 真时长
                list_segments_in_range   其中落在某墙钟区间里的那些（同源、同返回类型）
-               segment_path / init_path / sidecar_path / playlist_path     定位（给路径）
+               segment_path / sidecar_path / playlist_path     定位（给路径；init 走 query_init）
                ts_to_ms                 墙钟秒 → 段键毫秒（调用方对齐帧 ts 用）
     ② Frame    read_segment / iter_frames
     ③ 写       insert_segment
@@ -30,17 +30,20 @@
                GAP_THRESHOLD_MS / gaps / first_gap / total_gap_ms
                                         断流判定（阈值 + 真实停顿），导出与回放时间轴共用
     ⑤ 查询     HlsSpan / query_span     若干轨的段在墙钟上的并集跨度
-               query_has_segments / query_has_init
+               query_has_segments       该轨清单里有没有段
+               query_init               该轨 init 段的**已校验存在**路径；缺则抛 InitMissing
     ⑥ 导出     export / export_in_range 整轨转封装 / 区间精确裁剪（`_export`）
-               ExportError 及六个子类    领域异常，业务层负责翻译
+               ExportError 及五个子类    导出专有失败，业务层负责翻译
+               InitMissing              缺 init（回放 / 媒体交付 / 导出共用，定义在 `_read`）
     ⑦ VOD 格式 VodEntry / render_vod    **唯一的 VOD 清单文本实现**（`_vod`）
                条目 URI 由调用方给：域内导出写源素材绝对路径，回放写签名 HTTP URL
 
 **命名与解析都只在本域。** 段文件名与 init 文件名的生成（`_layout.segment_name` /
 `init_name`）、解析（`_layout.parse_segment_name`）不出包：回放清单里的 URI 是签名 HTTP URL，
-域内导出清单里是素材绝对路径，两个消费者都不需要"名字"。**对外只留定位**（
-`segment_path` / `init_path` / `sidecar_path` / `playlist_path`）——媒体路由靠它按领域身份
-重建路径，不需要文件名规则。`ts_to_ms` 留给调用方把帧 ts 对齐到段键（recording 的队列标签）。
+域内导出清单里是素材绝对路径，两个消费者都不需要"名字"。**对外只留定位与已校验的 init 路径**：
+`segment_path` / `sidecar_path` / `playlist_path` 给定位，init 走 `query_init`（保证返回的路径
+真实存在）——媒体路由靠它们按领域身份重建路径，不需要文件名规则。`init_path` 退回包内，
+`ts_to_ms` 留给调用方把帧 ts 对齐到段键（recording 的队列标签）。
 
 **「有哪些段」只由清单回答。** 文件系统枚举（`iterdir` + 文件名正则）曾是并行的第二个入口，
 已整个从域里删除（2026-09-19）——留着就是第二个真源，而 `__all__` 拦不住包内误用。盘上有文件
@@ -102,9 +105,10 @@ detection 不在本域落盘——它由 `inference` 域按帧 ts 单源写入�
     _m3u8.py     LIVE 清单文本：写侧（头 / 条目 / 累计）+ 读侧（逐段 EXTINF）
     _idx.py      sidecar 的 float64 布局
     _write.py    写侧对外动作：insert_segment（stage → adjust → commit）
-    _read.py     读侧对外动作：list_segments / list_segments_in_range / query_*
+    _read.py     读侧对外动作：list_segments / list_segments_in_range / query_* / query_init
     _timeline.py 媒体轴：MediaTimeline / PlacedSegment / 断流判定（不碰盘）
-    _export.py   整轨与区间导出：源检查、临时清单、执行、产物检查、失败收尾
+    _export.py   整轨与区间导出：无段 / 窗口 / 断流 / 缺段检查、临时清单、执行、产物检查、失败收尾
+                 （init 由 `_read.query_init` 校验，导出只消费它返回的路径）
     _vod.py      VOD 清单文本（唯一的格式实现）
 
 本文件是 **facade**（re-export 域的公开面）：调用方分不出 `hls` 是包还是模块。代价是
@@ -118,7 +122,6 @@ from ._decode import iter_frames, read_segment
 from ._export import (
     ExportError,
     ExportExecutionError,
-    ExportInitMissing,
     ExportNoSegments,
     ExportRangeError,
     ExportRangeGapError,
@@ -128,17 +131,17 @@ from ._export import (
 )
 from ._layout import (
     TRACKS,
-    init_path,
     playlist_path,
     segment_path,
     sidecar_path,
     ts_to_ms,
 )
 from ._read import (
+    InitMissing,
     list_segments,
     list_segments_in_range,
-    query_has_init,
     query_has_segments,
+    query_init,
     query_span,
     query_timeline,
 )
@@ -157,9 +160,9 @@ from .types import HlsSpan, Segment, SegmentRef
 __all__ = [
     "GAP_THRESHOLD_MS",
     "HlsSpan",
+    "InitMissing",
     "ExportError",
     "ExportExecutionError",
-    "ExportInitMissing",
     "ExportNoSegments",
     "ExportRangeError",
     "ExportRangeGapError",
@@ -174,14 +177,13 @@ __all__ = [
     "export_in_range",
     "first_gap",
     "gaps",
-    "init_path",
     "insert_segment",
     "iter_frames",
     "list_segments",
     "list_segments_in_range",
     "playlist_path",
-    "query_has_init",
     "query_has_segments",
+    "query_init",
     "query_span",
     "query_timeline",
     "read_segment",

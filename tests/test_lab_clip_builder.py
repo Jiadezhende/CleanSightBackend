@@ -140,7 +140,7 @@ class TestLabHoldsNoMediaExecution:
     # 命名 / 定位 / 存在性检查 / 段枚举：要么进 HLS，要么由 HLS 的导出动作内部完成。
     FORBIDDEN_HLS_MEMBERS = {
         "segment_name", "init_name", "segment_path", "init_path",
-        "query_has_segments", "query_has_init", "list_segments",
+        "query_has_segments", "query_has_init", "query_init", "list_segments",
         "render_vod", "VodEntry",
     }
 
@@ -298,7 +298,7 @@ class TestErrorMapping:
             (hls.ExportNoSegments("none"), ClipRangeOutOfBoundsError),
             (hls.ExportRangeGapError("gap"), ClipRangeGapError),
             (hls.ExportRangeError("bad range"), ClipBuildError),
-            (hls.ExportInitMissing("no init"), ClipBuildError),
+            (hls.InitMissing("no init"), ClipBuildError),
             (hls.ExportSegmentMissing("no segment"), ClipBuildError),
             (hls.ExportExecutionError("ffmpeg failed"), ClipBuildError),
         ],

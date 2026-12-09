@@ -52,6 +52,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.settings import settings          # noqa: E402  —— 必须先改 storage_dir 再落盘
 from app.storage import hls, runs          # noqa: E402
+from app.storage.hls import _layout      # noqa: E402
 from app.types.frame import Frame          # noqa: E402
 from app.types.run import RunIdentity      # noqa: E402
 
@@ -151,7 +152,7 @@ def main(keep: bool = False) -> int:
             f"segments={len(segments)} Σ_EXTINF={sum(s.duration_s for s in segments):.2f}s "
             f"root={root.name!r}",
         )
-        hls_dir = hls.init_path(run, "raw").parent
+        hls_dir = _layout.init_path(run, "raw").parent
         snapshot = sorted(p.name for p in hls_dir.iterdir())
 
         # ---- T1 整轨导出 ----
@@ -256,7 +257,7 @@ def main(keep: bool = False) -> int:
         # "空壳/静默截短检测"独立增强，本层只做"存在且非空"。
         bad_run = runs.allocate(9900003, 1)
         hls.insert_segment(bad_run, "raw", _frames(0))
-        hls.init_path(bad_run, "raw").write_bytes(b"not-an-init-segment")
+        _layout.init_path(bad_run, "raw").write_bytes(b"not-an-init-segment")
         temp_before = set(Path(tempfile.gettempdir()).glob("cleansight-hls-export-*"))
         broken_out = out_dir / "broken.mp4"
         try:

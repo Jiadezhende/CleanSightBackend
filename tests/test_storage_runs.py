@@ -10,6 +10,7 @@ from app.types.detection import DetectorOutput, FrameDetection
 from app.types.run import RunIdentity
 from app.types.temporal import LabelProbs, TemporalSegment
 from app.storage import hls, inference, runs
+from app.storage.hls import _layout
 
 
 def _fd(ts):
@@ -107,7 +108,7 @@ class TestQuery:
     @pytest.mark.parametrize("track", ["raw", "processed"])
     def test_registered_segment_makes_a_run_visible(self, tmp_storage, monkeypatch, track):
         run = _alloc(monkeypatch, 1, 2, 10)
-        hls_dir = hls.init_path(run, track).parent
+        hls_dir = _layout.init_path(run, track).parent
         hls_dir.mkdir()
         playlist = hls.playlist_path(run, track)
         playlist.write_text("#EXTM3U\n")
@@ -150,7 +151,7 @@ class TestRunKeyedPorts:
         base = tmp_storage / "1" / "2" / "10" / "hls"
         ref = hls.SegmentRef("raw", 5)
         assert hls.segment_path(run, ref).parent == base
-        assert hls.init_path(run, "raw").parent == base
+        assert _layout.init_path(run, "raw").parent == base
         assert hls.playlist_path(run, "raw").parent == base
         assert hls.list_segments(run, "raw") == []
 

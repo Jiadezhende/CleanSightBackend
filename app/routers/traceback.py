@@ -56,7 +56,7 @@ def _build_vod_playlist(request: Request, run: RunIdentity, track: str) -> str:
     是协议层的事，数据层与骨架函数都对 `MediaToken` 零认知。
 
     - 清单里一个段都没有（挑错 track / step 不存在 / 首段仍在编码）→ 抛 404，文案不分档
-    - 有段但 init.mp4 缺失 → 抛 503（fMP4 无 init 段无法播放）
+    - 有段但 init.mp4 缺失 → 由 `hls.query_init` 判定为 `InitMissing`，本层映射 503
 
     **两档的先后不能反**：段检查必须在前。反过来的话，一个根本不存在的 task/step 会先撞上
     "缺 init" 而得到 503——那是"服务端暂时不可用、请重试"的语义，对一个不存在的资源是误导。
@@ -73,22 +73,15 @@ def _build_vod_playlist(request: Request, run: RunIdentity, track: str) -> str:
         # **响应体形态会静默从结构化变成只有 detail**，客户端按字段分支的就断了。
         raise _no_segments(task_id, step_id, track)
 
-    if not hls.query_has_init(run, track):
-        # 正常落盘的 run 必有 init（首段编码时产出）。缺 init 只剩首段正在编码
-        # 途中（窗口极短），故 503 而非 404，让调用方按「此 run 暂不可回放」处理。
-        # 文案只带 task / step / track：文件名是落盘实现细节，对调用方没有可操作价值，
-        # 也不该为了拼它把域内的命名规则再借回路由（`init_path(...).name`）。
+    # init 的存在性与文案归域内（`_read.query_init`）：回放 URL 用 token 里的领域身份，
+    # 不需要路径本身，这里只为把"缺 init"变成域异常，再映射成 503。
+    try:
+        hls.query_init(run, track)
+    except hls.InitMissing as e:
         raise HTTPException(
             status_code=503,
-            detail={
-                "error": "HLS init segment missing",
-                "detail": (
-                    f"The {track} track's init segment is missing for "
-                    f"task {task_id} step {step_id}. "
-                    "The first segment is still transcoding; it is not available yet."
-                ),
-            },
-        )
+            detail={"error": "HLS init segment missing", "detail": str(e)},
+        ) from e
 
     base_url = str(request.base_url).rstrip("/")
     signer = MediaToken.default()

@@ -10,12 +10,14 @@
 落盘约定：{root}/{task_id}/{step_id}/{run_id}/hls/（`app.storage.hls` 域）
 """
 
+import ast
 import base64
 import hashlib
 import hmac
 import json
 import shutil
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional
 
@@ -673,3 +675,36 @@ async def test_token_without_run_id_resolves_the_latest_visible_run(client, medi
     )
     assert MediaToken.default().verify(token, kind="segment").run_id is None
     assert (await client.get(f"/media/segment/{token}")).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# 结构门禁：回放路由不再自行判断 init 是否可用
+# ---------------------------------------------------------------------------
+
+
+class TestTracebackHoldsNoInitChecks:
+    """`init` 的存在性归 `hls.query_init`；路由只做 HTTP 映射。
+
+    AST 断言补的是“迁移只改了一半、路由又去拼 init 路径 / 用布尔查询问在不在”这类
+    看不见的回归。`list_segments` 不在此列：空清单在回放侧要映射 404、在 timeline 侧
+    是 200/全 0，属于业务策略，留在路由。
+    """
+
+    ROUTER = Path(__file__).resolve().parents[1] / "app" / "routers" / "traceback.py"
+    FORBIDDEN = {"init_path", "query_has_init", "init_name", "query_has_segments"}
+
+    def _hls_attrs(self):
+        tree = ast.parse(self.ROUTER.read_text(encoding="utf-8"), filename=str(self.ROUTER))
+        return {
+            node.attr
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "hls"
+        }
+
+    def test_no_path_or_boolean_init_checks(self):
+        assert not self._hls_attrs() & self.FORBIDDEN
+
+    def test_uses_the_validated_init_primitive(self):
+        assert "query_init" in self._hls_attrs()

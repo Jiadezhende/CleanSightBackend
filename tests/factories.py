@@ -197,5 +197,5 @@ def seed_hls_segments(
             _layout.init_name(track), extinf_s, path.name,
         )
     if with_init:
-        hls.init_path(run, track).write_bytes(b"fake-init")
+        _layout.init_path(run, track).write_bytes(b"fake-init")
     return domain_dir

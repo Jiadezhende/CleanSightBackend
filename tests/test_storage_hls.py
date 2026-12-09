@@ -172,7 +172,7 @@ class TestLayout:
         for path in (
             hls.segment_path(RUN, ref),
             hls.sidecar_path(RUN, ref),
-            hls.init_path(RUN, "raw"),
+            _layout.init_path(RUN, "raw"),
             hls.playlist_path(RUN, "raw"),
             _layout.stage_dir(RUN, ref),
         ):
@@ -203,7 +203,7 @@ class TestInitNameBoundToPath:
 
     @pytest.mark.parametrize("track", ["raw", "processed"])
     def test_init_path_ends_with_init_name(self, tmp_storage, track):
-        assert hls.init_path(RUN, track).name == _layout.init_name(track)
+        assert _layout.init_path(RUN, track).name == _layout.init_name(track)
 
     @pytest.mark.parametrize("track", ["RAW", "raw ", "detection", ""])
     def test_invalid_track_raises(self, track):
@@ -224,12 +224,26 @@ class TestFacadeSurface:
         assert not hasattr(hls, name)
 
     def test_media_delivery_keeps_its_locators(self):
-        for name in ("TRACKS", "SegmentRef", "segment_path", "init_path"):
+        """媒体交付要的是“定位 + 已校验的 init 路径”，不是命名或裸路径。"""
+        for name in ("TRACKS", "SegmentRef", "segment_path", "query_init"):
             assert name in hls.__all__
+
+    def test_init_path_and_has_init_are_not_public(self):
+        """`init_path` 退回包内；`query_has_init` 由带校验的 `query_init` 取代。
+
+        外部拿不到“可能存在也可能不存在”的 init 路径，也拿不到第二个问“在不在”的入口。
+        """
+        for name in ("init_path", "query_has_init"):
+            assert name not in hls.__all__
+            assert not hasattr(hls, name)
 
     def test_export_and_format_are_public(self):
         for name in ("export", "export_in_range", "ExportError", "VodEntry", "render_vod"):
             assert name in hls.__all__
+
+    def test_init_missing_is_public(self):
+        """业务层要接住缺 init 这一档，异常名必须在公开面。"""
+        assert "InitMissing" in hls.__all__
 
 
 # ---------------------------------------------------------------------------
@@ -503,7 +517,7 @@ class TestSelectSegments:
 
 
 # ---------------------------------------------------------------------------
-# 读侧查询：query_span / query_has_segments / query_has_init
+# 读侧查询：query_span / query_has_segments / query_init
 # ---------------------------------------------------------------------------
 
 TS0 = 1_700_000_000_000            # 造数用的首段墙钟起点（epoch ms）
@@ -618,23 +632,41 @@ class TestQueryHasSegments:
             hls.query_has_segments(RUN, "detection")
 
 
-class TestQueryHasInit:
-    def test_present(self, tmp_storage):
-        _seed_track([(TS0, 10.0)], with_init=True)
-        assert hls.query_has_init(RUN, "raw") is True
+class TestQueryInit:
+    """`query_init` 是 init 的唯一对外入口：返回路径即已校验存在，缺则抛 `InitMissing`。"""
 
-    def test_missing_even_with_segments(self, tmp_storage):
-        """首段编码途中：段已登记、init 还没落——traceback 据此回 503。"""
+    def test_returns_the_validated_path(self, tmp_storage):
+        _seed_track([(TS0, 10.0)], with_init=True)
+
+        path = hls.query_init(RUN, "raw")
+
+        assert path == _layout.init_path(RUN, "raw")
+        assert path.is_file()
+
+    def test_missing_even_with_segments_raises(self, tmp_storage):
+        """首段编码途中：段已登记、init 还没落——回放据此回 503。"""
         _seed_track([(TS0, 10.0)], with_init=False)
-        assert hls.query_has_init(RUN, "raw") is False
+
+        with pytest.raises(hls.InitMissing, match="raw track's init segment is missing"):
+            hls.query_init(RUN, "raw")
+
+    def test_directory_named_like_init_is_not_an_init(self, tmp_storage):
+        """判据是 `is_file()` 而不是 `exists()`：同名目录过不了这一关。"""
+        _layout.init_path(RUN, "raw").mkdir(parents=True)
+
+        with pytest.raises(hls.InitMissing):
+            hls.query_init(RUN, "raw")
 
     def test_tracks_are_independent(self, tmp_storage):
         _seed_track([(TS0, 10.0)], track="processed", with_init=True)
-        assert hls.query_has_init(RUN, "raw") is False
+
+        assert hls.query_init(RUN, "processed").is_file()
+        with pytest.raises(hls.InitMissing):
+            hls.query_init(RUN, "raw")
 
     def test_invalid_track_raises(self, tmp_storage):
         with pytest.raises(ValueError):
-            hls.query_has_init(RUN, "detection")
+            hls.query_init(RUN, "detection")
 
 
 # ---------------------------------------------------------------------------
@@ -976,7 +1008,7 @@ class TestInsertSegment:
 
     def test_init_written_once_per_track(self, tmp_storage, fake_pipeline):
         hls.insert_segment(RUN, "raw", _frames(start=1700.0))
-        init = hls.init_path(RUN, "raw")
+        init = _layout.init_path(RUN, "raw")
         init.write_bytes(b"first-init-kept")
         hls.insert_segment(RUN, "raw", _frames(start=1701.0))
         assert init.read_bytes() == b"first-init-kept"
@@ -1242,8 +1274,8 @@ class TestDecodeCommand:
         cmd = _decode._build_cmd(run, _layout.SegmentRef("raw", 42), 0, 0, 8, 8)
         source = cmd[cmd.index("-i") + 1]
 
-        assert str(hls.init_path(run, "raw")) in source
-        assert str(hls.init_path(run, "processed")) not in source
+        assert str(_layout.init_path(run, "raw")) in source
+        assert str(_layout.init_path(run, "processed")) not in source
         assert str(hls.segment_path(run, _layout.SegmentRef("raw", 42))) in source
 
 
@@ -1269,7 +1301,7 @@ class TestInsertSegmentEndToEnd:
         fragment = hls.segment_path(RUN, second)
         head = fragment.read_bytes()
         assert head[4:8] == b"styp" and b"moof" in head
-        assert hls.init_path(RUN, "raw").read_bytes()[4:8] == b"ftyp"
+        assert _layout.init_path(RUN, "raw").read_bytes()[4:8] == b"ftyp"
 
         # 三条时间线对齐：tfdt(1) = EXTINF(0) × 90000，两段各 15 帧 @15fps → 各 1.000s
         playlist = hls.playlist_path(RUN, "raw").read_text(encoding="utf-8")

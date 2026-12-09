@@ -24,7 +24,7 @@ import pytest
 
 from app.settings import settings
 from app.storage import hls
-from app.storage.hls import _export as hls_export
+from app.storage.hls import _export as hls_export, _layout
 from factories import make_run, seed_hls_segments
 
 TASK_ID = 1
@@ -172,7 +172,7 @@ class TestExportWholeTrack:
         _export("raw", _out(tmp_storage))
 
         text = cap["manifest_text"]
-        assert f'#EXT-X-MAP:URI="{hls.init_path(_run(), "raw").absolute().as_posix()}"' in text
+        assert f'#EXT-X-MAP:URI="{_layout.init_path(_run(), "raw").absolute().as_posix()}"' in text
         uris = [line for line in text.splitlines() if line and not line.startswith("#")]
         assert len(uris) == 2
         expected = {p.absolute().as_posix() for p in hls_dir.glob("raw_segment_*.mp4")}
@@ -458,7 +458,7 @@ class TestSourceChecks:
         _seed(_contiguous(1), with_init=False)
         cap = _capture(monkeypatch)
 
-        with pytest.raises(hls.ExportInitMissing, match="raw track's init segment is missing"):
+        with pytest.raises(hls.InitMissing, match="raw track's init segment is missing"):
             _export("raw", _out(tmp_storage))
         assert cap["calls"] == 0
 

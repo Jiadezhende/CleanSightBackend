@@ -75,10 +75,6 @@ class ExportNoSegments(ExportError):
     """该轨没有已登记的段（清单为空 / 全是在途段）。"""
 
 
-class ExportInitMissing(ExportError):
-    """缺 `{track}_init.mp4`：fMP4 fragment 需要 `EXT-X-MAP` 才能解码。"""
-
-
 class ExportSegmentMissing(ExportError):
     """清单登记了段，但段文件不在盘上（源素材被回收 / 未落盘完成）。"""
 
@@ -113,7 +109,7 @@ def export(run: RunIdentity, track: str, *, output_path: Path) -> int:
 
     Raises:
         ExportNoSegments: 清单里没有段。
-        ExportInitMissing: 缺该轨的 init 段。
+        InitMissing: 缺该轨的 init 段（由 `_read.query_init` 判定）。
         ExportSegmentMissing: 登记过的段文件不在盘上。
         ExportExecutionError: 目标已存在 / 清单写失败 / ffmpeg 失败、超时、缺二进制 / 产物缺失。
     """
@@ -125,7 +121,7 @@ def export(run: RunIdentity, track: str, *, output_path: Path) -> int:
             f"No {track} segments for task_id={run.task_id}, step_id={run.step_id} "
             f"(wrong track, or the first segment is still transcoding)"
         )
-    _require_init(run, track)
+    init_path = _read.query_init(run, track)
     _require_sources(run, segments)
 
     target = _claim_output(output_path)
@@ -134,6 +130,7 @@ def export(run: RunIdentity, track: str, *, output_path: Path) -> int:
         track,
         segments,
         target=target,
+        init_path=init_path,
         execute=lambda manifest, out: _run_remux(
             manifest, out, n_segments=len(segments)
         ),
@@ -166,7 +163,7 @@ def export_in_range(
         ExportRangeError: 区间非法，或窗口与轨 / 顺序 / 范围不相容。
         ExportNoSegments: 该轨没有已登记段。
         ExportRangeGapError: 区间跨真实录制停顿。
-        ExportInitMissing / ExportSegmentMissing: 源素材缺失。
+        InitMissing / ExportSegmentMissing: 源素材缺失。
         ExportExecutionError: 目标已存在 / 清单写失败 / ffmpeg 失败、超时、缺二进制 / 产物缺失。
 
     **检查顺序是契约**：区间 → 无段 → 窗口 → 断流 → init → 缺段 → 目标 → 执行。
@@ -187,7 +184,7 @@ def export_in_range(
         start_media_ms=start_media_ms, end_media_ms=end_media_ms,
     )
     _require_no_gap(window)
-    _require_init(run, track)
+    init_path = _read.query_init(run, track)
     _require_sources(run, [p.seg for p in placed])
 
     # 校验保证 start 落在窗口首段起点之后，故偏移非负；取子集时 ffmpeg 把首段 tfdt 归一到
@@ -201,6 +198,7 @@ def export_in_range(
         track,
         [p.seg for p in placed],
         target=target,
+        init_path=init_path,
         execute=lambda manifest, out: _run_clip(
             manifest, out, offset_s=offset_s, duration_s=duration_s
         ),
@@ -210,20 +208,6 @@ def export_in_range(
 # ---------------------------------------------------------------------------
 # 前置检查：源素材、范围、窗口
 # ---------------------------------------------------------------------------
-
-
-def _require_init(run: RunIdentity, track: str) -> None:
-    """缺 init 就没有 codec init：先报这一档，别让 ffmpeg 用一条晦涩的退出码替我们报。
-
-    文案与回放的 503 同句：只带 task / step / track。文件名（`{track}_init.mp4`）是落盘
-    实现细节，调用方无法据此做任何分支；给了反而把命名规则带到错误契约里。
-    """
-    if not _layout.init_path(run, track).is_file():
-        raise ExportInitMissing(
-            f"The {track} track's init segment is missing for task {run.task_id} "
-            f"step {run.step_id}. The first segment is still transcoding; it is not "
-            f"available yet."
-        )
 
 
 def _require_sources(run: RunIdentity, segments: Sequence[Segment]) -> None:
@@ -351,16 +335,21 @@ def _execute(
     segments: Sequence[Segment],
     *,
     target: Path,
+    init_path: Path,
     execute: Callable[[Path, Path], None],
 ) -> int:
-    """在独立临时目录里写清单、执行 ffmpeg、检查产物；失败回收本次产物与临时目录。"""
+    """在独立临时目录里写清单、执行 ffmpeg、检查产物；失败回收本次产物与临时目录。
+
+    `init_path` 是调用方已经用 `_read.query_init` 校验过的路径：检查与写清单必须是同一个
+    值，别在清单里再按 `run/track` 重建一次。
+    """
     try:
         with _workdir() as work:
             manifest = _write_manifest(
                 work / "vod.m3u8",
                 run,
-                track,
                 segments,
+                init_path=init_path,
             )
             execute(manifest, target)
             size = _checked_size(target)
@@ -393,11 +382,13 @@ def _workdir() -> Iterator[Path]:
 def _write_manifest(
     path: Path,
     run: RunIdentity,
-    track: str,
     segments: Sequence[Segment],
+    *,
+    init_path: Path,
 ) -> Path:
     """写本次操作的 VOD 清单：条目是源素材的绝对路径，清单落在临时目录。
 
+    `init_path` 由调用方传入（已用 `_read.query_init` 校验过），本函数不再重建路径。
     HLS demuxer 按**清单自身所在目录**解析相对 URI，所以素材不在清单旁边时必须写绝对路径。
     URI 用正斜杠：Windows 反斜杠形态 ffmpeg 解析不到（实测首段即失败）。
     """
@@ -410,7 +401,7 @@ def _write_manifest(
     ]
     try:
         path.write_text(
-            _vod.render_vod(entries, map_uri=_uri(_layout.init_path(run, track))),
+            _vod.render_vod(entries, map_uri=_uri(init_path)),
             encoding="utf-8",
         )
     except OSError as e:

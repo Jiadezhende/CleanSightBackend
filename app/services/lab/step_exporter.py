@@ -93,7 +93,7 @@ class StepExporter:
             size_bytes = hls.export(run, track, output_path=output_path)
         except hls.ExportNoSegments as e:
             raise StepExportNoSegments(str(e)) from e
-        except hls.ExportInitMissing as e:
+        except hls.InitMissing as e:
             raise StepExportInitMissing(str(e)) from e
         except hls.ExportError as e:
             raise StepExportError(str(e)) from e
