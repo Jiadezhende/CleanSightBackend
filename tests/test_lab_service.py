@@ -1,28 +1,22 @@
 """送标服务 `app.services.lab.service` 单元测试。
 
-剪片与上传用替身（fake ClipBuilder / fake LabelStudioClient，monkeypatch 到 service 模块上），
-不跑 ffmpeg、不连 LS。ClipBuilder / LabelStudioClient 自身行为见 test_lab_clip_builder.py。
+裁剪与上传用替身（fake build_clip / fake LabelStudioClient，monkeypatch 到 service 模块上），
+不跑 ffmpeg、不连 LS。`build_clip` 自身行为见 test_lab_clip_builder.py，`export_track` 见
+test_lab_step_exporter.py；本文件覆盖编排（校验 → 裁剪 → 上传 → 使用权）与导出任务的归属。
 """
 
-import inspect
-from pathlib import Path
 from typing import List
 
 import pytest
 
 from app.services.lab import runtime_config
 from app.services.lab import service as lab_service
-from app.services.lab.clip_builder import (
-    ClipBuilder,
-    ClipBuildError,
-    ClipRangeGapError,
-    ClipRangeOutOfBoundsError,
-    ClipResult,
-)
-from app.services.lab.label_studio_client import LabelStudioClient, LabelStudioTaskResult
-from app.services.lab.step_exporter import StepExporter, StepExportNoSegments
+from app.services.lab.clip_builder import ClipBuildError, ClipRangeGapError, ClipRangeOutOfBoundsError
+from app.services.lab.label_studio_client import LabelStudioTaskResult
+from app.services.lab.step_exporter import StepExportError, StepExportNoSegments
 from app.services.lab.types import ClipRange
 from app.settings import settings
+from app.storage import exports, hls
 from app.types.exceptions import ValidationError
 from factories import make_run
 
@@ -32,38 +26,27 @@ from factories import make_run
 # ---------------------------------------------------------------------------
 
 
-class FakeBuilder:
-    """按区间起点决定结果：`fail_by_start[start] = 异常实例`，其余成功。"""
+class FakeBuild:
+    """替身：记录 `build_clip` 入参；`fail_by_start[start] = 异常实例`，其余成功。"""
 
-    instances: List["FakeBuilder"] = []
+    calls: List[dict] = []
     fail_by_start: dict = {}
 
-    def __init__(self, **kwargs):
-        self.kwargs = kwargs
-        self.job_dir: Path = kwargs["temp_root"] / "job"
-        self.cleaned: List[Path] = []
-        self.built: list = []
-        FakeBuilder.instances.append(self)
-
-    def new_job_dir(self) -> Path:
-        self.job_dir.mkdir(parents=True)
-        return self.job_dir
-
-    def build_one(self, spec, job_dir):
-        self.built.append(spec)
-        err = self.fail_by_start.get(spec.start_media_ms)
+    def __call__(self, run, clip, output_path, *, max_duration_ms):
+        self.calls.append({
+            "run": run, "clip": clip, "output_path": output_path,
+            "max_duration_ms": max_duration_ms,
+        })
+        err = self.fail_by_start.get(clip.start_media_ms)
         if err is not None:
             raise err
-        out = job_dir / f"clip_{spec.start_media_ms}.mp4"
-        out.write_bytes(b"mp4")
-        return ClipResult(
-            spec=spec, output_path=out,
-            start_ms=1_000_000 + spec.start_media_ms, end_ms=1_000_000 + spec.end_media_ms,
-            duration_ms=spec.duration_ms, size_bytes=3, n_source_segments=1,
+        output_path.write_bytes(b"mp4")
+        return hls.ClipExportResult(
+            output_path=output_path, size_bytes=3, n_source_segments=1,
+            start_wall_ms=1_000_000 + clip.start_media_ms,
+            end_wall_ms=1_000_000 + clip.end_media_ms,
+            duration_ms=clip.end_media_ms - clip.start_media_ms,
         )
-
-    def cleanup(self, job_dir):
-        self.cleaned.append(job_dir)
 
 
 class FakeLS:
@@ -77,7 +60,7 @@ class FakeLS:
         self.uploads: list = []
         FakeLS.instances.append(self)
 
-    def import_clip(self, project_id, mp4_path):
+    def import_clip(self, project_id, mp4_path, *, upload_name=None):
         self.uploads.append((project_id, mp4_path))
         return self.results_by_name.get(
             mp4_path.name,
@@ -87,9 +70,9 @@ class FakeLS:
 
 @pytest.fixture
 def fakes(monkeypatch, tmp_path):
-    FakeBuilder.instances, FakeBuilder.fail_by_start = [], {}
+    FakeBuild.calls, FakeBuild.fail_by_start = [], {}
     FakeLS.instances, FakeLS.results_by_name = [], {}
-    monkeypatch.setattr(lab_service, "ClipBuilder", FakeBuilder)
+    monkeypatch.setattr(lab_service, "build_clip", FakeBuild())
     monkeypatch.setattr(lab_service, "LabelStudioClient", FakeLS)
     monkeypatch.setattr(settings, "lab_export_temp_dir", str(tmp_path / "exports"))
     return tmp_path
@@ -208,28 +191,20 @@ class TestValidateClips:
 
 
 class TestSubmitClips:
-    def test_constructs_from_deployment_and_lab_policy_with_real_signatures(self, fakes, monkeypatch):
+    def test_passes_policy_and_client_config(self, fakes, monkeypatch):
         monkeypatch.setattr(lab_service, "_EXPORT_MAX_CLIP_MS", 123_000)
         _submit([ClipRange(0, 1_000)])
 
-        kw = FakeBuilder.instances[0].kwargs
-        assert kw == {
-            "temp_root": Path(settings.lab_export_temp_dir),
-            "max_duration_ms": 123_000,
-        }
-        # 替身收什么真类也得收：防 kwarg 在真签名里退役而这里漏改
-        assert set(kw) <= set(inspect.signature(ClipBuilder).parameters)
-        # 执行配置（ffmpeg 路径 / 编码 preset）不跨层：HLS 执行时自读
-        assert not set(kw) & {"ffmpeg_bin", "preset"}
+        # 单段上限由 service 的策略给到裁剪函数；执行配置（ffmpeg 路径 / 编码 preset）不跨层。
+        assert FakeBuild.calls[0]["max_duration_ms"] == 123_000
         assert FakeLS.instances[0].args == ("http://ls", "tok", 60)
-        assert set(inspect.signature(LabelStudioClient).parameters) >= {"base_url", "token"}
 
-    def test_all_success_cleans_job_dir(self, fakes):
+    def test_all_success_leaves_files_for_ttl(self, fakes):
         out = _submit([ClipRange(0, 1_000), ClipRange(2_000, 3_000)])
-        b = FakeBuilder.instances[0]
+        calls = FakeBuild.calls
 
         assert out.job_dir is None
-        assert b.cleaned == [b.job_dir]
+        assert all(c["output_path"].is_file() for c in calls)
         assert [c.success for c in out.clips] == [True, True]
         first = out.clips[0]
         assert (first.start_media_ms, first.end_media_ms) == (0, 1_000)
@@ -238,7 +213,7 @@ class TestSubmitClips:
         assert (first.duration_ms, first.size_bytes, first.n_source_segments) == (1_000, 3, 1)
         assert first.error_code is None and first.error is None
         assert [p for p, _ in FakeLS.instances[0].uploads] == [7, 7]
-        assert [s.run for s in b.built] == [make_run(1, 1)] * 2
+        assert [c["run"] for c in calls] == [make_run(1, 1)] * 2
 
     @pytest.mark.parametrize(
         "exc,code",
@@ -249,7 +224,7 @@ class TestSubmitClips:
         ],
     )
     def test_build_failure_codes(self, fakes, exc, code):
-        FakeBuilder.fail_by_start = {0: exc}
+        FakeBuild.fail_by_start = {0: exc}
         out = _submit([ClipRange(0, 1_000), ClipRange(2_000, 3_000)])
 
         failed, ok = out.clips
@@ -258,7 +233,7 @@ class TestSubmitClips:
         assert (failed.start_media_ms, failed.end_media_ms) == (0, 1_000)
         assert ok.success
         # 剪片失败的段不上传
-        assert [p.name for _, p in FakeLS.instances[0].uploads] == ["clip_2000.mp4"]
+        assert [p.name for _, p in FakeLS.instances[0].uploads] == ["clip_1.mp4"]
 
     def test_ls_failure_passes_client_code_and_keeps_wall_clock(self, fakes):
         FakeLS.results_by_name = {
@@ -281,24 +256,22 @@ class TestSubmitClips:
         assert c.error_code == "ls_bad_response"
 
     def test_failure_with_keep_retains_job_dir(self, fakes):
-        FakeBuilder.fail_by_start = {0: ClipBuildError("x")}
+        FakeBuild.fail_by_start = {0: ClipBuildError("x")}
         out = _submit([ClipRange(0, 1_000)], keep=True)
-        b = FakeBuilder.instances[0]
-        assert out.job_dir == b.job_dir
+        job_dir = FakeBuild.calls[0]["output_path"].parent
+        assert out.job_dir == job_dir
         assert out.job_dir.is_dir()
-        assert b.cleaned == []
 
-    def test_failure_without_keep_cleans_job_dir(self, fakes):
-        FakeBuilder.fail_by_start = {0: ClipBuildError("x")}
+    def test_failure_without_keep_hides_path_but_leaves_files(self, fakes):
+        FakeBuild.fail_by_start = {0: ClipBuildError("x")}
         out = _submit([ClipRange(0, 1_000)], keep=False)
-        b = FakeBuilder.instances[0]
         assert out.job_dir is None
-        assert b.cleaned == [b.job_dir]
+        assert FakeBuild.calls[0]["output_path"].parent.is_dir()
 
     def test_clips_processed_in_given_order(self, fakes):
         # submit 不排序也不校验：顺序就是 validate_clips 给的顺序
         _submit([ClipRange(5_000, 6_000), ClipRange(0, 1_000)])
-        assert [s.start_media_ms for s in FakeBuilder.instances[0].built] == [5_000, 0]
+        assert [c["clip"].start_media_ms for c in FakeBuild.calls] == [5_000, 0]
 
 
 # ---------------------------------------------------------------------------
@@ -307,46 +280,73 @@ class TestSubmitClips:
 
 
 class TestExportStep:
-    def test_constructs_from_settings_and_returns_path(self, monkeypatch, tmp_path):
-        captured = {}
+    def _patch_export(self, monkeypatch, *, error=None):
+        """替换 `service.export_track`：翻译层自身的行为见 test_lab_step_exporter.py。"""
+        seen = {}
 
-        class FakeExporter:
-            def __init__(self, **kwargs):
-                captured["kwargs"] = kwargs
+        def fake(run, track, *, output_path):
+            seen.update(run=run, track=track, output_path=output_path)
+            output_path.write_bytes(b"partial" if error is not None else b"mp4")
+            if error is not None:
+                raise error
+            return hls.ExportResult(output_path=output_path, size_bytes=3, n_source_segments=1)
 
-            def export(self, run, track):
-                captured["call"] = (run, track)
-                return tmp_path / "out.mp4"
+        monkeypatch.setattr(lab_service, "export_track", fake)
+        return seen
 
-        monkeypatch.setattr(lab_service, "StepExporter", FakeExporter)
+    def test_allocates_under_settings_temp_dir_and_returns_lease(self, tmp_path, monkeypatch):
         monkeypatch.setattr(settings, "lab_export_temp_dir", str(tmp_path / "exp"))
+        seen = self._patch_export(monkeypatch)
         run = make_run(1, 1)
 
-        assert lab_service.export_step(run, "processed") == tmp_path / "out.mp4"
-        assert captured["kwargs"] == {"temp_root": tmp_path / "exp"}
-        assert set(captured["kwargs"]) <= set(inspect.signature(StepExporter).parameters)
-        assert captured["call"] == (run, "processed")
+        download = lab_service.export_step(run, "processed")
+        try:
+            assert seen == {"run": run, "track": "processed", "output_path": download.output_path}
+            assert download.output_path.parent.parent == tmp_path / "exp"
+            assert not download.job.closed
+        finally:
+            download.job.close()
 
-    def test_empty_temp_dir_setting_means_default_root(self, monkeypatch, tmp_path):
-        captured = {}
-
-        class FakeExporter:
-            def __init__(self, **kwargs):
-                captured.update(kwargs)
-
-            def export(self, run, track):
-                return tmp_path
-
-        monkeypatch.setattr(lab_service, "StepExporter", FakeExporter)
+    def test_empty_temp_dir_setting_means_default_root(self, tmp_storage, monkeypatch):
         monkeypatch.setattr(settings, "lab_export_temp_dir", "")
-        lab_service.export_step(make_run(1, 1), "raw")
-        assert captured["temp_root"] is None
+        self._patch_export(monkeypatch)
 
-    def test_no_segments_propagates_exporter_error(self, monkeypatch, tmp_path):
-        # 真 StepExporter：无段时在调 ffmpeg 之前就抛
+        download = lab_service.export_step(make_run(1, 1), "raw")
+        try:
+            assert download.output_path.parent.parent == settings.storage_base_dir / ".lab_exports"
+        finally:
+            download.job.close()
+
+    def test_failure_releases_lease_without_removing_files(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(settings, "lab_export_temp_dir", str(tmp_path / "exp"))
+        seen = self._patch_export(monkeypatch, error=StepExportError("failed"))
+
+        with pytest.raises(StepExportError):
+            lab_service.export_step(make_run(1, 1), "raw")
+        assert seen["output_path"].read_bytes() == b"partial"
+        with (seen["output_path"].parent / ".lease").open("r+b") as stream:
+            assert exports.try_lock(stream)
+
+    def test_two_exports_do_not_collide(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(settings, "lab_export_temp_dir", str(tmp_path / "exp"))
+        self._patch_export(monkeypatch)
+
+        first = lab_service.export_step(make_run(1, 1), "raw")
+        second = lab_service.export_step(make_run(1, 1), "raw")
+        try:
+            assert first.output_path != second.output_path
+        finally:
+            first.job.close()
+            second.job.close()
+
+    def test_no_segments_propagates_and_releases_lease(self, tmp_path, monkeypatch):
+        # 真 export_track 链路：无段时在调 ffmpeg 之前就抛，任务锁也要释放
         monkeypatch.setattr(settings, "lab_export_temp_dir", str(tmp_path / "exp"))
         with pytest.raises(StepExportNoSegments):
             lab_service.export_step(make_run(1, 1), "raw")
+        (job_dir,) = (tmp_path / "exp").iterdir()
+        with (job_dir / ".lease").open("r+b") as stream:
+            assert exports.try_lock(stream)
 
 
 class TestPingLabelStudio:
@@ -371,3 +371,33 @@ class TestPingLabelStudio:
         assert lab_service.ping_label_studio("", "tok") == (
             False, "ValueError: LabelStudioClient: base_url is required",
         )
+
+
+def test_duplicate_ranges_get_separate_files_and_upload_names(fakes):
+    result = _submit([ClipRange(0, 1000), ClipRange(0, 1000)])
+    assert all(c.success for c in result.clips)
+    paths = [p for _, p in FakeLS.instances[0].uploads]
+    assert paths[0] != paths[1]
+    assert all(p.exists() for p in paths)
+
+
+def test_upload_is_protected_and_exception_releases_lease(fakes, monkeypatch):
+    from app.daemons.cleanup.worker import CleanupWorker
+    from app.storage import exports
+    import os
+    import time
+    seen = []
+    def fail(self, project_id, path, **kwargs):
+        seen.append(path)
+        old = time.time() - 3600
+        os.utime(path.parent / ".lease", (old, old))
+        scan = CleanupWorker(fakes, 7, export_root=path.parent.parent)
+        assert scan._scan_exports() == 0
+        assert kwargs["upload_name"] == "clip_0_1000000_1001000.mp4"
+        raise RuntimeError("unexpected upload failure")
+    monkeypatch.setattr(FakeLS, "import_clip", fail)
+    with pytest.raises(RuntimeError, match="unexpected"):
+        _submit([ClipRange(0, 1000)])
+    with (seen[0].parent / ".lease").open("r+b") as stream:
+        assert exports.try_lock(stream)
+    assert seen[0].exists()

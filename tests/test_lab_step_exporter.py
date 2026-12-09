@@ -1,20 +1,5 @@
-"""StepExporter 单元测试：业务侧只剩输出位置、孤儿回收与异常翻译。
-
-**媒体执行不在这里**——源检查、临时清单、FFmpeg、产物检查与失败清理已归
-`app.storage.hls.export`，见 `tests/test_hls_export.py`。本文件钉住 Lab 还负责的那部分：
-
-1. 产物落在 `temp_root`、文件名带 nonce，路径交给调用方（路由层）删。
-2. 交给 HLS 的入参是 `(run, track, output_path)`，不夹带任何执行配置。
-3. 领域异常 → `StepExport*`（路由据此决定 404 / 503 / 500）。
-4. 孤儿产物按 TTL 回收，新鲜的保留。
-5. 结构门禁：Lab 不再持有命名 / 定位 / 存在性检查 / 临时清单 / FFmpeg 执行
-   （与 `tests/test_lab_clip_builder.py::TestLabHoldsNoMediaExecution` 同一套断言）。
-
-不真正调用 ffmpeg。
-"""
-
+"""step_exporter.export_track: output path handoff and error mapping."""
 import inspect
-import time
 from pathlib import Path
 
 import pytest
@@ -22,9 +7,9 @@ import pytest
 from app.services.lab import step_exporter as exporter_module
 from app.services.lab.step_exporter import (
     StepExportError,
-    StepExporter,
     StepExportInitMissing,
     StepExportNoSegments,
+    export_track,
 )
 from app.storage import hls
 from app.storage.hls import _layout
@@ -49,13 +34,8 @@ def _make_step(segs_ts_ms, *, track: str = "raw", with_init: bool = True) -> Pat
     )
 
 
-def _exporter(tmp_path: Path) -> StepExporter:
-    """读真磁盘（storage 根已被 tmp_storage 指到隔离目录）+ 独立 temp_root。"""
-    return StepExporter(temp_root=tmp_path / ".lab_exports")
-
-
 def _fake_export(monkeypatch, *, error=None):
-    """替换 `hls.export`，记录入参；`error` 非空时抛出它。"""
+    """替换 `hls.export_track`，记录入参；`error` 非空时抛出它。"""
     seen = {}
 
     def fake(run, track, *, output_path):
@@ -63,27 +43,28 @@ def _fake_export(monkeypatch, *, error=None):
         if error is not None:
             raise error
         output_path.write_bytes(b"fake-mp4")
-        return len(b"fake-mp4")
+        return hls.ExportResult(output_path, len(b"fake-mp4"), 1)
 
-    monkeypatch.setattr(exporter_module.hls, "export", fake)
+    monkeypatch.setattr(exporter_module.hls, "export_track", fake)
     return seen
 
 
 # ---------------------------------------------------------------------------
-# 输出位置与交接
+# 输出位置由调用方定
 # ---------------------------------------------------------------------------
 
 
 class TestHandoff:
-    def test_output_lands_in_temp_root_with_a_nonce_name(self, tmp_storage, monkeypatch):
+    def test_output_path_comes_from_the_caller(self, tmp_storage, monkeypatch):
+        """本模块只翻译与转交：目录、文件名、使用权都是调用方（service）的事。"""
         _make_step([TS0])
         seen = _fake_export(monkeypatch)
+        out = tmp_storage / "job" / "output.mp4"
+        out.parent.mkdir()
 
-        out = _exporter(tmp_storage).export(make_run(TASK_ID, STEP_ID), "raw")
+        res = export_track(make_run(TASK_ID, STEP_ID), "raw", output_path=out)
 
-        assert out.parent == tmp_storage / ".lab_exports"
-        assert out.name.startswith(f"step_{TASK_ID}_{STEP_ID}_raw_")
-        assert out.suffix == ".mp4"
+        assert res.output_path == out
         assert seen["output_path"] == out
         assert seen["run"] == make_run(TASK_ID, STEP_ID)
         assert seen["track"] == "raw"
@@ -92,24 +73,14 @@ class TestHandoff:
         _make_step([TS0], track="processed")
         seen = _fake_export(monkeypatch)
 
-        _exporter(tmp_storage).export(make_run(TASK_ID, STEP_ID), "processed")
+        export_track(make_run(TASK_ID, STEP_ID), "processed", output_path=tmp_storage / "out.mp4")
 
         assert seen["track"] == "processed"
 
     def test_no_execution_configuration_crosses_the_boundary(self):
-        """ffmpeg 路径 / 超时不再出现在 StepExporter 的构造参数里。"""
-        params = set(inspect.signature(StepExporter).parameters)
-        assert not params & {"ffmpeg_bin", "preset", "timeout", "crf"}
-
-    def test_products_of_two_runs_do_not_collide(self, tmp_storage, monkeypatch):
-        _make_step([TS0])
-        _fake_export(monkeypatch)
-        exporter = _exporter(tmp_storage)
-
-        first = exporter.export(make_run(TASK_ID, STEP_ID), "raw")
-        second = exporter.export(make_run(TASK_ID, STEP_ID), "raw")
-
-        assert first != second
+        """ffmpeg 路径 / 超时 / 临时根都不出现在本模块的参数里。"""
+        params = set(inspect.signature(export_track).parameters)
+        assert not params & {"ffmpeg_bin", "preset", "timeout", "crf", "temp_root"}
 
 
 # ---------------------------------------------------------------------------
@@ -135,21 +106,21 @@ class TestErrorMapping:
         _fake_export(monkeypatch, error=domain_error)
 
         with pytest.raises(expected) as ei:
-            _exporter(tmp_storage).export(make_run(TASK_ID, STEP_ID), "raw")
+            export_track(make_run(TASK_ID, STEP_ID), "raw", output_path=tmp_storage / "out.mp4")
         assert str(ei.value) == str(domain_error)
 
     def test_no_segments_propagates_from_the_real_exporter(self, tmp_storage):
-        """真链路：没有段时 StepExporter 在调 ffmpeg 之前就把它翻成 StepExportNoSegments。"""
+        """真链路：没有段时在调 ffmpeg 之前就把它翻成 StepExportNoSegments。"""
         _make_step([], with_init=False)
 
         with pytest.raises(StepExportNoSegments, match="No raw segments"):
-            _exporter(tmp_storage).export(make_run(TASK_ID, STEP_ID), "raw")
+            export_track(make_run(TASK_ID, STEP_ID), "raw", output_path=tmp_storage / "out.mp4")
 
     def test_missing_init_propagates_from_the_real_exporter(self, tmp_storage):
         _make_step([TS0], with_init=False)
 
         with pytest.raises(StepExportInitMissing, match="raw track's init segment is missing"):
-            _exporter(tmp_storage).export(make_run(TASK_ID, STEP_ID), "raw")
+            export_track(make_run(TASK_ID, STEP_ID), "raw", output_path=tmp_storage / "out.mp4")
 
     def test_in_flight_segments_are_not_exported(self, tmp_storage):
         """盘上有段文件但清单没条目 = 不是段：全在途即无可导出（HLS 的清单唯一真源）。"""
@@ -160,51 +131,8 @@ class TestErrorMapping:
         hls.playlist_path(run, "raw").write_text("#EXTM3U\n", encoding="utf-8")
 
         with pytest.raises(StepExportNoSegments, match="No raw segments"):
-            _exporter(tmp_storage).export(run, "raw")
+            export_track(run, "raw", output_path=tmp_storage / "out.mp4")
 
     def test_errors_are_all_step_export_errors(self):
         for exc in (StepExportNoSegments, StepExportInitMissing):
             assert issubclass(exc, StepExportError)
-
-
-# ---------------------------------------------------------------------------
-# 孤儿回收
-# ---------------------------------------------------------------------------
-
-
-class TestOrphanSweep:
-    def test_sweeps_stale_exports_keeps_fresh(self, tmp_storage, monkeypatch, tmp_path):
-        """客户端中途断开时 BackgroundTask 不保证跑到，需要这层兜底。"""
-        _make_step([TS0])
-        _fake_export(monkeypatch)
-        exports = tmp_path / ".lab_exports"
-        exports.mkdir(parents=True, exist_ok=True)
-
-        stale = exports / "step_9_9_raw_deadbeef.mp4"
-        fresh = exports / "step_8_8_raw_cafebabe.mp4"
-        stale.write_bytes(b"x")
-        fresh.write_bytes(b"x")
-        old = time.time() - 31 * 60
-        import os
-
-        os.utime(stale, (old, old))
-
-        StepExporter(temp_root=exports).export(make_run(TASK_ID, STEP_ID), "raw")
-
-        assert not stale.exists()
-        assert fresh.exists()
-
-    def test_sweep_failure_does_not_block_export(self, tmp_storage, monkeypatch, tmp_path):
-        """回收是兜底，失败只 warning：导出照常进行。"""
-        _make_step([TS0])
-        _fake_export(monkeypatch)
-        exports = tmp_path / ".lab_exports"
-        exports.mkdir(parents=True, exist_ok=True)
-        (exports / "step_1_1_raw_keepme.mp4").write_bytes(b"x")
-
-        def boom(*args, **kwargs):
-            raise OSError("locked")
-
-        monkeypatch.setattr(exporter_module.Path, "glob", boom)
-
-        assert StepExporter(temp_root=exports).export(make_run(TASK_ID, STEP_ID), "raw").exists()

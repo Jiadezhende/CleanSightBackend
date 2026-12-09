@@ -40,7 +40,7 @@ class LabelStudioError(Exception):
     """LS 客户端通用异常。"""
 
 
-def _build_multipart(file_path: Path, file_field: str) -> tuple[bytes, str]:
+def _build_multipart(file_path: Path, file_field: str, upload_name: Optional[str] = None) -> tuple[bytes, str]:
     """构造 multipart/form-data body（单文件，无附加字段）。
 
     Returns:
@@ -53,7 +53,7 @@ def _build_multipart(file_path: Path, file_field: str) -> tuple[bytes, str]:
         (
             f"--{boundary}\r\n"
             f'Content-Disposition: form-data; name="{file_field}"; '
-            f'filename="{file_path.name}"\r\n'
+            f'filename="{upload_name or file_path.name}"\r\n'
             f"Content-Type: video/mp4\r\n\r\n"
         ).encode("utf-8")
     )
@@ -118,6 +118,7 @@ class LabelStudioClient:
         self,
         project_id: int,
         mp4_path: Path,
+        *, upload_name: Optional[str] = None,
     ) -> LabelStudioTaskResult:
         """上传一个 mp4 文件到 LS，作为指定 project 的一条 task。
 
@@ -138,7 +139,7 @@ class LabelStudioClient:
             )
 
         url = f"{self._base}/api/projects/{int(project_id)}/import"
-        body, content_type = _build_multipart(mp4_path, "file")
+        body, content_type = _build_multipart(mp4_path, "file", upload_name)
         req = Request(
             url,
             data=body,

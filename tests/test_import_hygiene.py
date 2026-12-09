@@ -73,6 +73,7 @@ BUDGET = {
     # hls 是子包，facade `__init__` 会连带加载下面每个实现模块 —— 所以 `app.storage.hls`
     # 这条盯的是**整个域**的模块级依赖。写侧编码走 ffmpeg 子进程（`_fmp4.encode`），不用 cv2；
     # 谁把 cv2 塞回模块级，这条会连同 `app.storage.hls._encode` 一起红。
+    "app.storage.exports": (set(), 0.40),
     "app.storage.hls":          (set(), 0.40),   # 域货币 Frame → app.types（numpy）
     "app.storage.hls._encode":  (set(), 0.40),   # 同上
     # 解码侧：货币是 Frame + sidecar 的 float64 数组，故吃 app.types + numpy。ffmpeg 是
@@ -94,7 +95,7 @@ BUDGET = {
     "app.storage.hls.types":    (set(), 0.40),
     # 媒体轴（MediaTimeline / PlacedSegment / 断流判定）：源码 stdlib + `.types`，不碰盘；同上量的是 facade
     "app.storage.hls._timeline": (set(), 0.40),
-    # 导出执行（整轨转封装 / 区间裁剪）：`subprocess` / `tempfile` / `shutil` 都是 stdlib，
+    # 导出执行（整轨转封装 / 区间裁剪）：`subprocess` / `pathlib` 都是 stdlib，
     # `app.settings` 只在 `_ffmpeg_bin()` 函数体内读——挪到模块级会让 facade 导入即实例化配置。
     "app.storage.hls._export":  (set(), 0.40),   # stdlib + `.types`（ffmpeg 是运行时依赖，D5）
     # VOD 清单文本：stdlib only（math / datetime / typing）

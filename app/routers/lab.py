@@ -18,7 +18,6 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from starlette.background import BackgroundTask
 
 from app.db import tasks as db_tasks
 from app.types.run import RunIdentity
@@ -37,6 +36,23 @@ from app.storage import tasks as step_tasks
 from app.types.exceptions import DatabaseError, NotFoundError, ValidationError
 
 from .utils.runs import resolve_run, resolve_timeline
+
+class ExportFileResponse(FileResponse):
+    """持有导出任务直到响应结束，包括传输错误、断开和取消。"""
+    def __init__(self, download: lab_service.StepDownload, **kwargs):
+        super().__init__(path=download.output_path, **kwargs)
+        self._job = download.job
+
+    async def __call__(self, scope, receive, send):
+        try:
+            # pathsend hands the filename to the server and may finish before the
+            # bytes are consumed. Stream here so the lease covers the full transfer.
+            extensions = dict(scope.get("extensions", {}))
+            extensions.pop("http.response.pathsend", None)
+            await super().__call__({**scope, "extensions": extensions}, receive, send)
+        finally:
+            self._job.close()
+
 
 router = APIRouter(prefix="/lab", tags=["lab"])
 logger = logging.getLogger(__name__)
@@ -71,7 +87,7 @@ class LabSubmitRequest(BaseModel):
     clips: List[LabClipRange] = Field(..., min_length=1)
     keep_artifacts_on_failure: bool = Field(
         True,
-        description="任一段失败时是否保留临时 job_dir 下的 mp4，方便手动重试",
+        description="任一段失败时是否返回排查目录；产物默认保留 30 分钟后由 TTL 回收",
     )
 
 
@@ -450,7 +466,7 @@ async def download_step_video(
     段落盘时已是 H.264/yuv420p，这里纯 `-c copy` 换容器——磁盘速度、零 CPU、
     零二次画质损失，产物是通用 mp4（faststart，可拖动 seek）。
 
-    要 ms 精度区间请走 `/lab/submit` 那条（ClipBuilder + libx264），
+    要 ms 精度区间请走 `/lab/submit` 那条（区间裁剪 + libx264），
     与本接口的零成本 remux 性质不同，不合并。
 
     step 仍在录制时下载 = 拿到当前已落盘的部分（在途段被过滤，不会产出坏文件）。
@@ -464,7 +480,7 @@ async def download_step_video(
         )
     try:
         # ffmpeg 是阻塞调用，扔线程池（与 /submit 同样式）
-        output_path = await run_in_threadpool(lab_service.export_step, run, track)
+        download = await run_in_threadpool(lab_service.export_step, run, track)
     except StepExportNoSegments as e:
         raise NotFoundError(
             str(e),
@@ -484,16 +500,16 @@ async def download_step_video(
         )
         raise HTTPException(status_code=500, detail=f"Export failed: {e}") from e
 
-    # filename= 让 FileResponse 自动带 Content-Disposition: attachment
-    # （区别于 /media/* 播放用的 inline）。
-    # 响应发完后删产物；客户端中途断开时 BackgroundTask 不保证跑到，
-    # 由 StepExporter._sweep_orphans 兜底。
-    return FileResponse(
-        path=str(output_path),
-        media_type="video/mp4",
-        filename=f"task{task_id}_step{step_id}_{track}.mp4",
-        background=BackgroundTask(output_path.unlink, missing_ok=True),
-    )
+    try:
+        return ExportFileResponse(
+            download,
+            media_type="video/mp4",
+            filename=f"task{task_id}_step{step_id}_{track}.mp4",
+        )
+    except BaseException:
+        download.job.close()
+        raise
+
 
 
 # ---------------------------------------------------------------------------

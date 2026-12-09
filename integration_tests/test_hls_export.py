@@ -1,7 +1,7 @@
 """hls 导出面端到端验证：真实 ffmpeg + 真实落盘素材。
 
 不需要后端服务、RTSP、数据库或推理引擎，只需 FFmpeg：用 `hls.insert_segment` 把**合成帧**
-写成真实 fMP4 段（每段一个纯色，颜色同时编码段号），再走 `hls.export` / `hls.export_in_range`
+写成真实 fMP4 段（每段一个纯色，颜色同时编码段号），再走 `hls.export_track` / `hls.export_clip`
 出片，用 ffmpeg 探时长、抽帧验色——**时长与内容都对得上**才算过。
 
 单测（`tests/test_hls_export.py`）mock 掉 ffmpeg，抓不到"清单里的绝对路径真的能被 HLS
@@ -20,8 +20,8 @@ demuxer 解析"这件事；两者互补，都要跑。
     T4  临时清单不进素材目录：两次导出后 hls/ 下没有多出条目
     T5  已有目标拒绝覆盖：文件内容不变
     T6  区间跨断流拒绝：不启动 ffmpeg
-    T7  同一素材并发导出：各自独立临时目录，互不干扰
-    T8  执行失败回收：损坏段 → 明确异常、无产物、无残留临时目录
+    T7  同一素材并发导出：各自独立清单，互不干扰
+    T8  执行失败保留：损坏 init → 明确异常、同目录清单保留，无系统临时目录
 
 素材放在带空格 / 中文 / `@` 的目录下，同时验证"清单条目是素材绝对路径"在特殊字符路径上成立。
 """
@@ -157,7 +157,7 @@ def main(keep: bool = False) -> int:
 
         # ---- T1 整轨导出 ----
         whole = out_dir / "whole.mp4"
-        size = hls.export(run, "raw", output_path=whole)
+        size = hls.export_track(run, "raw", output_path=whole).size_bytes
         total_s = sum(s.duration_s for s in segments)
         check("T1 整轨产物非空", size == whole.stat().st_size and size > 0, f"bytes={size}")
         check(
@@ -175,10 +175,9 @@ def main(keep: bool = False) -> int:
             )
 
         # ---- T2 区间导出（起点落第二段中部） ----
-        window = hls.query_timeline(run, "raw").select(2_500, 4_500)
         clip = out_dir / "clip.mp4"
-        hls.export_in_range(
-            run, "raw", window, start_media_ms=2_500, end_media_ms=4_500, output_path=clip,
+        hls.export_clip(
+            run, "raw", start_media_ms=2_500, end_media_ms=4_500, output_path=clip,
         )
         clip_duration = _duration_s(clip)
         check("T2 区间时长 = 区间长", abs(clip_duration - 2.0) < 0.25, f"{clip_duration:.2f}s")
@@ -188,10 +187,9 @@ def main(keep: bool = False) -> int:
               f"rgb={tuple(round(v) for v in _mean_rgb(clip, 1.6))}")
 
         # ---- T3 轨尾截断 ----
-        tail_window = hls.query_timeline(run, "raw").select(5_000, 8_000)
         tail = out_dir / "tail.mp4"
-        hls.export_in_range(
-            run, "raw", tail_window, start_media_ms=5_000, end_media_ms=8_000,
+        hls.export_clip(
+            run, "raw", start_media_ms=5_000, end_media_ms=8_000,
             output_path=tail,
         )
         tail_duration = _duration_s(tail)
@@ -208,7 +206,7 @@ def main(keep: bool = False) -> int:
         # ---- T5 已有目标拒绝覆盖 ----
         before = whole.read_bytes()
         try:
-            hls.export(run, "raw", output_path=whole)
+            hls.export_track(run, "raw", output_path=whole)
             refused = False
         except hls.ExportExecutionError:
             refused = True
@@ -226,10 +224,9 @@ def main(keep: bool = False) -> int:
             Frame(timestamp=f.timestamp + 20.0, frame=f.frame) for f in _frames(1)
         ]
         hls.insert_segment(gap_run, "raw", shifted)
-        gap_window = hls.query_timeline(gap_run, "raw").select(500, 2_500)
         try:
-            hls.export_in_range(
-                gap_run, "raw", gap_window, start_media_ms=500, end_media_ms=2_500,
+            hls.export_clip(
+                gap_run, "raw", start_media_ms=500, end_media_ms=2_500,
                 output_path=out_dir / "gap.mp4",
             )
             rejected = False
@@ -240,7 +237,7 @@ def main(keep: bool = False) -> int:
         # ---- T7 同一素材并发导出 ----
         # 每次操作各有独立临时目录：两条线程同时导同一 run 不会撞清单、不会互相删产物。
         def _export_one(index: int) -> int:
-            return hls.export(run, "raw", output_path=out_dir / f"conc_{index}.mp4")
+            return hls.export_track(run, "raw", output_path=out_dir / f"conc_{index}.mp4").size_bytes
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             sizes = list(pool.map(_export_one, range(2)))
@@ -261,14 +258,14 @@ def main(keep: bool = False) -> int:
         temp_before = set(Path(tempfile.gettempdir()).glob("cleansight-hls-export-*"))
         broken_out = out_dir / "broken.mp4"
         try:
-            hls.export(bad_run, "raw", output_path=broken_out)
+            hls.export_track(bad_run, "raw", output_path=broken_out)
             failed_as_expected = False
         except hls.ExportExecutionError:
             failed_as_expected = True
         temp_after = set(Path(tempfile.gettempdir()).glob("cleansight-hls-export-*"))
         check(
-            "T8 执行失败回收产物与临时目录",
-            failed_as_expected and not broken_out.exists() and temp_after == temp_before,
+            "T8 执行失败保留任务清单且不建系统临时目录",
+            failed_as_expected and broken_out.with_suffix(".m3u8").exists() and temp_after == temp_before,
             f"新增临时目录={sorted(p.name for p in temp_after - temp_before)}",
         )
 

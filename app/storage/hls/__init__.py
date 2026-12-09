@@ -5,9 +5,9 @@
     ref = hls.insert_segment(run, "raw", frames)                # 交帧，拿身份键
     hls.read_segment(run, ref, width=W, height=H)               # 交身份键，拿帧（逆运算）
     hls.segment_path(run, ref)                                  # 要路径时再问
-    n = hls.export(run, "raw", output_path=out)                 # 整轨导出（-c copy）
-    n = hls.export_in_range(run, "raw", window,                 # 区间导出（重编码裁剪）
-                            start_media_ms=a, end_media_ms=b, output_path=out)
+    result = hls.export_track(run, "raw", output_path=out)     # 整轨导出（-c copy）
+    result = hls.export_clip(run, "raw",                      # 区间导出（重编码裁剪）
+                             start_media_ms=a, end_media_ms=b, output_path=out)
 
 `run` 是 `RunIdentity`（来自 `app.storage.runs`），读写口都只收它。
 
@@ -32,7 +32,8 @@
     ⑤ 查询     HlsSpan / query_span     若干轨的段在墙钟上的并集跨度
                query_has_segments       该轨清单里有没有段
                query_init               该轨 init 段的**已校验存在**路径；缺则抛 InitMissing
-    ⑥ 导出     export / export_in_range 整轨转封装 / 区间精确裁剪（`_export`）
+    ⑥ 导出     export_track / export_clip 整轨转封装 / 区间精确裁剪（`_export`）
+               ExportResult / ClipExportResult 文件大小、段数与裁剪元数据
                ExportError 及五个子类    导出专有失败，业务层负责翻译
                InitMissing              缺 init（回放 / 媒体交付 / 导出共用，定义在 `_read`）
     ⑦ VOD 格式 VodEntry / render_vod    **唯一的 VOD 清单文本实现**（`_vod`）
@@ -68,8 +69,8 @@ HTTP URL 与文件系统**，URI 由调用方定好了再交进来。写侧落�
 两条轨（`raw` / `processed`）**各自独立**：各有各的段、init 与清单，互不引用。
 detection 不在本域落盘——它由 `inference` 域按帧 ts 单源写入。
 
-**导出清单不落在这里**：每次导出在自己的临时目录里写一份 VOD 清单（条目是素材绝对路径），
-结束即回收。素材目录只读也能导出，同一素材的并发导出互不干扰。
+**导出清单不落在这里**：每次导出在自己的任务目录里写一份 VOD 清单（条目是素材绝对路径），
+与 MP4 同目录，由统一 TTL 回收。素材目录只读也能导出，同一素材的并发导出互不干扰。
 
 ## 三条时间线，一个 `eff_fps`
 
@@ -86,10 +87,10 @@ detection 不在本域落盘——它由 `inference` 域按帧 ts 单源写入�
 
 **进本域**：文件名、目录布局、m3u8 文本、fMP4 字节、`.idx` 二进制、编解码、导出执行，以及
 为它们起 ffmpeg。**不进**：切多长一段、失败重试几次、留多久、谁来调、并发几个；产物保留与
-权限是调用方的事（成功产物归调用方，输出位置由调用方决定——本域只拒绝覆盖已有目标）。
+权限是调用方的事（成功产物归调用方，输出位置由调用方决定——本域拒绝覆盖已有目标与清单，失败残留也由调用方统一管理）。
 
 **并发**：本域不持锁。同一 `(run, track)` 的写必须串行——由调用侧的 `SerialTaskQueue` 构造，
-失效表现见 `_write` 的「并发」一节。导出只读源素材、各自用自己的临时目录，不参与这条串行。
+失效表现见 `_write` 的「并发」一节。导出只读源素材、各自使用调用方分配的任务目录，不参与这条串行。
 
 **调用点已全部迁入本域**（2026-09-16）：routers 四处、`lab` 的 clip/export 两处都经本域读写。
 `read_segment` / `iter_frames` 目前无生产调用方，为离线 ROI 视觉特征预留。
@@ -107,7 +108,7 @@ detection 不在本域落盘——它由 `inference` 域按帧 ts 单源写入�
     _write.py    写侧对外动作：insert_segment（stage → adjust → commit）
     _read.py     读侧对外动作：list_segments / list_segments_in_range / query_* / query_init
     _timeline.py 媒体轴：MediaTimeline / PlacedSegment / 断流判定（不碰盘）
-    _export.py   整轨与区间导出：无段 / 窗口 / 断流 / 缺段检查、临时清单、执行、产物检查、失败收尾
+    _export.py   整轨与区间导出：无段 / 区间 / 断流 / 缺段检查、任务清单、执行、产物检查、结构化结果
                  （init 由 `_read.query_init` 校验，导出只消费它返回的路径）
     _vod.py      VOD 清单文本（唯一的格式实现）
 
@@ -126,8 +127,8 @@ from ._export import (
     ExportRangeError,
     ExportRangeGapError,
     ExportSegmentMissing,
-    export,
-    export_in_range,
+    export_track,
+    export_clip,
 )
 from ._layout import (
     TRACKS,
@@ -155,9 +156,11 @@ from ._timeline import (
 )
 from ._vod import VodEntry, render_vod
 from ._write import insert_segment
-from .types import HlsSpan, Segment, SegmentRef
+from .types import ClipExportResult, ExportResult, HlsSpan, Segment, SegmentRef
 
 __all__ = [
+    "ClipExportResult",
+    "ExportResult",
     "GAP_THRESHOLD_MS",
     "HlsSpan",
     "InitMissing",
@@ -173,8 +176,8 @@ __all__ = [
     "SegmentRef",
     "TRACKS",
     "VodEntry",
-    "export",
-    "export_in_range",
+    "export_track",
+    "export_clip",
     "first_gap",
     "gaps",
     "insert_segment",

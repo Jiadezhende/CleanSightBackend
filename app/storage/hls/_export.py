@@ -1,70 +1,32 @@
-"""录制媒体导出 —— 整轨转封装与媒体区间裁剪，源检查、清单、执行、产物检查与失败收尾都在域内。
+"""HLS 整轨转封装与区间裁剪：一次选段，生成清单、出片并返回素材元数据。
 
-    size = hls.export(run, "raw", output_path=out)               # 整轨：-c copy 换容器
-    size = hls.export_in_range(run, "raw", window,               # 区间：重编码 + 精确裁剪
-                               start_media_ms=1_000, end_media_ms=4_500,
-                               output_path=out)
-
-调用方只决定「导哪条轨、导哪一段、产物落在哪」；临时清单、ffmpeg 命令、超时与失败清理都
-不出域。`window` 是调用方用 `query_timeline(run, track).select(...)` 选好的窗口，本域再校验
-它与轨、顺序和范围的相容性——墙钟元数据与导出素材必须是同一批段。
-
-四条会**静默出错**的前提（每条都踩过，别绕开）：
-
-- **段只从清单来**（`_read.list_segments`）。喂未登记的段给 ffmpeg 会 exit 0、无任何日志、
-  产出少一截的 mp4，见 `docs/kb/DESIGN_SEGMENT_CONCAT.md` §5.3。
-- **不用 `-f concat`**：fMP4 fragment 无 moov，单独 demux 解不出 codec init（同上文 §2）。
-- **`-ss` 必须在 `-i` 之后**（输出侧 seek）。挪到输入侧 exit 0，产出零流空壳。
-- **清单不能落在素材目录**：每次操作建独立临时目录，条目写源素材的**绝对路径 + 正斜杠**
-  （Windows 反斜杠会被 HLS demuxer 当相对 URI，实测首段即加载失败）。素材目录只读、同一
-  素材并发导出都靠这一条。
-
-## 产物所有权
-
-输出位置由调用方决定。**已有目标一律拒绝**（不覆盖、也不在失败时删它）；失败只回收本次
-新建的产物与临时目录，成功产物交给调用方管理。清理失败只记 warning，不掩盖原始异常。
-
-依赖上界：stdlib + `app.types`；`app.settings` 只在执行时于函数体内读（导入预算与
-facade 不触发配置实例初始化）。
+调用方提供已创建目录中的 output_path；清单写到同名 .m3u8，已有文件不覆盖。
+成功、失败残留均归调用方的导出任务管理，域内不分配目录、不删除文件。
+素材以清单为唯一来源；输出清单使用绝对路径，不得写入素材目录。
+区间为媒体轴半开区间，轨尾允许截断；墙钟元数据与出片使用同一次选段。
+FFmpeg 配置在执行时读取，导入不初始化 Settings。
 """
-
 from __future__ import annotations
 
 import logging
-import shutil
+import os
 import subprocess
-import tempfile
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterator, List, Sequence
+from typing import List, Sequence
 
 from app.types.run import RunIdentity
-
 from . import _layout, _read, _timeline, _vod
-from ._timeline import MediaTimeline, PlacedSegment
-from .types import Segment
+from ._timeline import MediaTimeline
+from .types import Segment, ExportResult, ClipExportResult
 
 logger = logging.getLogger(__name__)
-
-# 区间导出的编码默认值。`veryfast` 是既有契约（送标素材要能在交互时限内出片），不走配置。
 _CLIP_PRESET = "veryfast"
 _CLIP_CRF = "23"
 _CLIP_PIX_FMT = "yuv420p"
-
-# 超时按段数 / 时长估。remux 是磁盘速度（无解码编码），5s/段 是很宽的余量；重编码按时长
-# 给 4s/s 的余量，两者都有下限。
 _REMUX_TIMEOUT_PER_SEGMENT_S = 5
 _REMUX_TIMEOUT_FLOOR_S = 120
 _CLIP_TIMEOUT_PER_SECOND_S = 4
 _CLIP_TIMEOUT_FLOOR_S = 60
-
-# 每次操作一个独立临时目录；前缀只用于人工排查残留。
-_TEMP_PREFIX = "cleansight-hls-export-"
-
-
-# ---------------------------------------------------------------------------
-# 领域异常：业务层按子类翻译成自己的错误码 / HTTP 状态，领域里没有 HTTP 与 Lab 词汇
-# ---------------------------------------------------------------------------
 
 
 class ExportError(Exception):
@@ -72,7 +34,7 @@ class ExportError(Exception):
 
 
 class ExportNoSegments(ExportError):
-    """该轨没有已登记的段（清单为空 / 全是在途段）。"""
+    """该轨没有已登记的段，或请求区间与所有已登记段都不相交。"""
 
 
 class ExportSegmentMissing(ExportError):
@@ -80,7 +42,7 @@ class ExportSegmentMissing(ExportError):
 
 
 class ExportRangeError(ExportError):
-    """区间或窗口与轨不相容：区间非法、窗口不属于该轨、顺序错乱或不是该轨的连续切片。"""
+    """媒体区间非法。"""
 
 
 class ExportRangeGapError(ExportError):
@@ -91,126 +53,68 @@ class ExportExecutionError(ExportError):
     """执行或产物失败：ffmpeg 非零退出 / 超时 / 缺二进制、临时清单写失败、目标冲突、产物缺失或为空。"""
 
 
-# ---------------------------------------------------------------------------
-# 对外动作
-# ---------------------------------------------------------------------------
-
-
-def export(run: RunIdentity, track: str, *, output_path: Path) -> int:
-    """把该 run 该轨**此刻已登记**的段转封装成单个 mp4，返回产物字节数。
-
-    纯 `-c copy`：段落盘时已是 H.264/yuv420p，换容器即可（磁盘速度、零二次画质损失）。
-    不等待后续录制——导的是本次读到的清单快照。
-
-    Args:
-        run: 导出哪个 run。
-        track: `"raw"` 或 `"processed"`。
-        output_path: 产物路径。由调用方决定；**已存在即拒绝**，成功后归调用方管理。
-
-    Raises:
-        ExportNoSegments: 清单里没有段。
-        InitMissing: 缺该轨的 init 段（由 `_read.query_init` 判定）。
-        ExportSegmentMissing: 登记过的段文件不在盘上。
-        ExportExecutionError: 目标已存在 / 清单写失败 / ffmpeg 失败、超时、缺二进制 / 产物缺失。
-    """
+def export_track(run: RunIdentity, track: str, *, output_path: Path) -> ExportResult:
+    """转封装当前已登记段；缺段/init、目标冲突或执行失败时抛领域异常。"""
     _layout.require_track(track)
-
     segments = _read.list_segments(run, track)
     if not segments:
-        raise ExportNoSegments(
-            f"No {track} segments for task_id={run.task_id}, step_id={run.step_id} "
-            f"(wrong track, or the first segment is still transcoding)"
-        )
+        raise ExportNoSegments(f"No {track} segments for {run}")
     init_path = _read.query_init(run, track)
-    _require_sources(run, segments)
-
-    target = _claim_output(output_path)
-    return _execute(
-        run,
-        track,
-        segments,
-        target=target,
-        init_path=init_path,
-        execute=lambda manifest, out: _run_remux(
-            manifest, out, n_segments=len(segments)
-        ),
-    )
+    _require_segment_files(run, segments)
+    target = Path(output_path)
+    manifest = _prepare_manifest(run, segments, target, init_path)
+    _run_remux(manifest, target, n_segments=len(segments))
+    return ExportResult(target, _require_nonempty_output(target), len(segments))
 
 
-def export_in_range(
-    run: RunIdentity,
-    track: str,
-    window: MediaTimeline,
-    *,
-    start_media_ms: int,
-    end_media_ms: int,
-    output_path: Path,
-) -> int:
-    """把媒体轴半开区间 `[start_media_ms, end_media_ms)` 裁成 mp4，返回产物字节数。
+def export_clip(
+    run: RunIdentity, track: str, *, start_media_ms: int,
+    end_media_ms: int, output_path: Path,
+) -> ClipExportResult:
+    """裁剪媒体毫秒区间；先校验范围、选段、断流，再检查素材与执行。
 
-    重编码（libx264 / `veryfast` / crf 23 / yuv420p），`-ss`/`-to` 放在 `-i` 之后做输出侧
-    精确裁剪。区间尾越过轨尾时产物自然截到素材末尾——**轨尾截断是允许的**，不补黑、不报错。
-
-    Args:
-        run / track: 素材所在 run 与轨道。
-        window: 调用方选好的窗口（`query_timeline(...).select(start, end)`）。域内校验它
-            属于该轨、墙钟升序、媒体轴上首尾相接，且与当前清单的落点一致。
-        start_media_ms / end_media_ms: **媒体轴毫秒**（不是 `list_segments_in_range` 的墙钟
-            秒），`end_media_ms` 必须大于 `start_media_ms`。
-        output_path: 产物路径。由调用方决定；**已存在即拒绝**，成功后归调用方管理。
-
-    Raises:
-        ExportRangeError: 区间非法，或窗口与轨 / 顺序 / 范围不相容。
-        ExportNoSegments: 该轨没有已登记段。
-        ExportRangeGapError: 区间跨真实录制停顿。
-        InitMissing / ExportSegmentMissing: 源素材缺失。
-        ExportExecutionError: 目标已存在 / 清单写失败 / ffmpeg 失败、超时、缺二进制 / 产物缺失。
-
-    **检查顺序是契约**：区间 → 无段 → 窗口 → 断流 → init → 缺段 → 目标 → 执行。
-    前置检查失败不计一次 ffmpeg 调用；错误优先级与迁移前 Lab 逐条一致。
+    无轨或区间完全出界均抛 ExportNoSegments；非法范围抛 ExportRangeError。
+    返回的 duration_ms 是轨尾截断后的媒体时长，不是墙钟差或探测时长。
     """
     _layout.require_track(track)
     _require_range(start_media_ms, end_media_ms)
-
     timeline = _read.query_timeline(run, track)
-    if not timeline:
+    window = timeline.select(start_media_ms, end_media_ms)
+    if not window:
         raise ExportNoSegments(
-            f"No {track} segments for task_id={run.task_id}, step_id={run.step_id} "
-            f"(wrong track, or the first segment is still transcoding)"
+            f"No {track} segments overlap media range [{start_media_ms}, {end_media_ms}) for {run}"
         )
-
-    placed = _validated_window(
-        timeline, window, track,
-        start_media_ms=start_media_ms, end_media_ms=end_media_ms,
-    )
     _require_no_gap(window)
     init_path = _read.query_init(run, track)
-    _require_sources(run, [p.seg for p in placed])
-
-    # 校验保证 start 落在窗口首段起点之后，故偏移非负；取子集时 ffmpeg 把首段 tfdt 归一到
-    # 0，所以偏移是纯减法，不需要知道整条轨的原点在哪。
-    offset_s = window.media_offset_ms(start_media_ms) / 1000.0
-    duration_s = (end_media_ms - start_media_ms) / 1000.0
-
-    target = _claim_output(output_path)
-    return _execute(
-        run,
-        track,
-        [p.seg for p in placed],
-        target=target,
-        init_path=init_path,
-        execute=lambda manifest, out: _run_clip(
-            manifest, out, offset_s=offset_s, duration_s=duration_s
-        ),
+    segments = [p.seg for p in window]
+    _require_segment_files(run, segments)
+    actual_end = min(end_media_ms, window.duration_ms)
+    duration_ms = actual_end - start_media_ms
+    target = Path(output_path)
+    manifest = _prepare_manifest(run, segments, target, init_path)
+    _run_clip(manifest, target,
+              offset_s=window.media_offset_ms(start_media_ms) / 1000,
+              duration_s=duration_ms / 1000)
+    return ClipExportResult(
+        target, _require_nonempty_output(target), len(segments),
+        window.wall_ms_at(start_media_ms), window.wall_ms_at(actual_end), duration_ms,
     )
 
 
-# ---------------------------------------------------------------------------
-# 前置检查：源素材、范围、窗口
-# ---------------------------------------------------------------------------
+def _prepare_manifest(
+    run: RunIdentity, segments: Sequence[Segment], target: Path, init_path: Path,
+) -> Path:
+    """检查目标后独占写入同名清单；父目录必须由调用方预先创建。"""
+    if os.path.lexists(target):
+        raise ExportExecutionError(f"Output target already exists: {target}")
+    if target.suffix.lower() != ".mp4":
+        raise ExportExecutionError(f"Output target must have .mp4 suffix: {target}")
+    if target.parent.resolve() == init_path.parent.resolve():
+        raise ExportExecutionError("Export output must be outside the source directory")
+    return _write_manifest(target.with_suffix(".m3u8"), run, segments, init_path=init_path)
 
 
-def _require_sources(run: RunIdentity, segments: Sequence[Segment]) -> None:
+def _require_segment_files(run: RunIdentity, segments: Sequence[Segment]) -> None:
     """清单登记过的段必须都还在盘上。
 
     清单是"有哪些段"的唯一真源，但它不锁文件：源资源回收与本次读取仍可能竞争。缺一个就
@@ -238,62 +142,6 @@ def _require_range(start_media_ms: int, end_media_ms: int) -> None:
         )
 
 
-def _validated_window(
-    timeline: MediaTimeline,
-    window: MediaTimeline,
-    track: str,
-    *,
-    start_media_ms: int,
-    end_media_ms: int,
-) -> List[PlacedSegment]:
-    """校验调用方交来的窗口是本轨当前媒体轴的**连续切片**，且区间起点落在窗口内。
-
-    「同一批段」是墙钟元数据与导出素材一致的全部前提：Lab 用这个窗口算出 `start_ms` /
-    `end_ms` 落库，导出必须用同一批段的同一落点。窗口要是别的轨的、重排过的，或与当前
-    清单的媒体落点对不上（清单在两次读取之间被追加/回收），两者的时长与起点就会静默错位。
-    """
-    placed = list(window)
-    if not placed:
-        raise ExportRangeError(f"Window is empty for {track} track")
-    for p in placed:
-        if p.seg.ref.track != track:
-            raise ExportRangeError(
-                f"Window segment {_layout.segment_name(p.seg.ref)} does not belong to "
-                f"track {track!r}"
-            )
-    for prev, cur in zip(placed, placed[1:]):
-        if cur.seg.ref.ts_ms <= prev.seg.ref.ts_ms:
-            raise ExportRangeError(
-                f"Window is not ordered by wall clock: "
-                f"{_layout.segment_name(cur.seg.ref)} follows "
-                f"{_layout.segment_name(prev.seg.ref)}"
-            )
-        if cur.media_start_ms != prev.media_end_ms:
-            raise ExportRangeError(
-                f"Window is not contiguous on the media axis: "
-                f"{_layout.segment_name(prev.seg.ref)} ends at {prev.media_end_ms} ms but "
-                f"{_layout.segment_name(cur.seg.ref)} starts at {cur.media_start_ms} ms"
-            )
-
-    expected = {p.seg.ref: p.media_start_ms for p in timeline}
-    for p in placed:
-        offset = expected.get(p.seg.ref)
-        if offset != p.media_start_ms:
-            raise ExportRangeError(
-                f"Window segment {_layout.segment_name(p.seg.ref)} is at media "
-                f"{p.media_start_ms} ms but the current {track} playlist places it at "
-                f"{offset}; the manifest changed since the window was selected"
-            )
-
-    first, last = placed[0], placed[-1]
-    if not first.media_start_ms <= start_media_ms < last.media_end_ms:
-        raise ExportRangeError(
-            f"Range start {start_media_ms} ms is outside the selected window "
-            f"[{first.media_start_ms}, {last.media_end_ms}) ms"
-        )
-    return placed
-
-
 def _require_no_gap(window: MediaTimeline) -> None:
     """区间跨真实断流即拒绝——成片会声称一段并不存在的连续录像。
 
@@ -312,73 +160,6 @@ def _require_no_gap(window: MediaTimeline) -> None:
     )
 
 
-# ---------------------------------------------------------------------------
-# 执行：临时清单 → ffmpeg → 产物检查，失败回收
-# ---------------------------------------------------------------------------
-
-
-def _claim_output(output_path: Path) -> Path:
-    """认领输出位置：**已存在一律拒绝**。
-
-    不覆盖、也不在失败时删它——调用前就在盘上的文件不属于本次操作。源素材同样因此受保护：
-    段文件本就存在，把它当目标会在这一步被拦下，不会走到 ffmpeg。
-    """
-    target = Path(output_path)
-    if target.exists():
-        raise ExportExecutionError(f"Output target already exists: {target}")
-    return target
-
-
-def _execute(
-    run: RunIdentity,
-    track: str,
-    segments: Sequence[Segment],
-    *,
-    target: Path,
-    init_path: Path,
-    execute: Callable[[Path, Path], None],
-) -> int:
-    """在独立临时目录里写清单、执行 ffmpeg、检查产物；失败回收本次产物与临时目录。
-
-    `init_path` 是调用方已经用 `_read.query_init` 校验过的路径：检查与写清单必须是同一个
-    值，别在清单里再按 `run/track` 重建一次。
-    """
-    try:
-        with _workdir() as work:
-            manifest = _write_manifest(
-                work / "vod.m3u8",
-                run,
-                segments,
-                init_path=init_path,
-            )
-            execute(manifest, target)
-            size = _checked_size(target)
-            logger.info(
-                "[storage.hls] 导出完成: task_id=%s step_id=%s track=%s segments=%d "
-                "bytes=%d output=%s",
-                run.task_id, run.step_id, track, len(segments), size, target,
-            )
-            return size
-    except BaseException:
-        # 也覆盖 KeyboardInterrupt / 取消：本次新建的产物不能留下，否则下一次同位置会撞上
-        # 「目标已存在」。抛原始异常——回收失败只记 warning（`_discard` 内部处理）。
-        _discard(target)
-        raise
-
-
-@contextmanager
-def _workdir() -> Iterator[Path]:
-    """本次操作的独立临时目录；退出时回收，失败只记 warning 不掩盖原始异常。"""
-    path = Path(tempfile.mkdtemp(prefix=_TEMP_PREFIX))
-    try:
-        yield path
-    finally:
-        try:
-            shutil.rmtree(path)
-        except OSError as e:
-            logger.warning("[storage.hls] 临时目录回收失败，留待系统清理: %s (%s)", path, e)
-
-
 def _write_manifest(
     path: Path,
     run: RunIdentity,
@@ -386,7 +167,7 @@ def _write_manifest(
     *,
     init_path: Path,
 ) -> Path:
-    """写本次操作的 VOD 清单：条目是源素材的绝对路径，清单落在临时目录。
+    """写本次操作的 VOD 清单：条目是源素材的绝对路径，清单与 MP4 同目录。
 
     `init_path` 由调用方传入（已用 `_read.query_init` 校验过），本函数不再重建路径。
     HLS demuxer 按**清单自身所在目录**解析相对 URI，所以素材不在清单旁边时必须写绝对路径。
@@ -400,10 +181,8 @@ def _write_manifest(
         for seg in segments
     ]
     try:
-        path.write_text(
-            _vod.render_vod(entries, map_uri=_uri(init_path)),
-            encoding="utf-8",
-        )
+        with path.open("x", encoding="utf-8") as stream:
+            stream.write(_vod.render_vod(entries, map_uri=_uri(init_path)))
     except OSError as e:
         raise ExportExecutionError(
             f"Failed to write temporary playlist {path}: {e}"
@@ -420,7 +199,7 @@ def _run_remux(manifest: Path, target: Path, *, n_segments: int) -> None:
     """HLS demuxer 串 fragment → mp4 容器，纯 remux 不重编码。"""
     cmd = [
         _ffmpeg_bin(),
-        "-y", "-loglevel", "error",
+        "-n", "-nostdin", "-loglevel", "error",
         "-allowed_extensions", "ALL",
         "-i", str(manifest),
         # 段本就是 H.264/yuv420p（`_fmp4` 落盘时已转），换容器即可：磁盘速度、零二次画质损失。
@@ -430,14 +209,14 @@ def _run_remux(manifest: Path, target: Path, *, n_segments: int) -> None:
         "-f", "mp4",
         str(target),
     ]
-    _run(cmd, timeout=max(_REMUX_TIMEOUT_FLOOR_S, n_segments * _REMUX_TIMEOUT_PER_SEGMENT_S))
+    _run_ffmpeg(cmd, timeout=max(_REMUX_TIMEOUT_FLOOR_S, n_segments * _REMUX_TIMEOUT_PER_SEGMENT_S))
 
 
 def _run_clip(manifest: Path, target: Path, *, offset_s: float, duration_s: float) -> None:
     """区间裁剪：输出侧 seek + 重编码，得到 ms 精度的独立 mp4。"""
     cmd = [
         _ffmpeg_bin(),
-        "-y", "-loglevel", "error",
+        "-n", "-nostdin", "-loglevel", "error",
         "-allowed_extensions", "ALL",
         "-i", str(manifest),
         # -ss/-to 在 -i 之后 = 输出侧 seek，别挪到前面（见模块 docstring）
@@ -452,10 +231,10 @@ def _run_clip(manifest: Path, target: Path, *, offset_s: float, duration_s: floa
         "-f", "mp4",
         str(target),
     ]
-    _run(cmd, timeout=max(_CLIP_TIMEOUT_FLOOR_S, int(duration_s * _CLIP_TIMEOUT_PER_SECOND_S)))
+    _run_ffmpeg(cmd, timeout=max(_CLIP_TIMEOUT_FLOOR_S, int(duration_s * _CLIP_TIMEOUT_PER_SECOND_S)))
 
 
-def _run(cmd: List[str], *, timeout: int) -> None:
+def _run_ffmpeg(cmd: List[str], *, timeout: int) -> None:
     """跑一次 ffmpeg；非零退出 / 超时 / 缺二进制统一折成 `ExportExecutionError`。
 
     `encoding="utf-8", errors="replace"`：ffmpeg 的 stderr 里可能带任意字节（中文路径、
@@ -481,8 +260,8 @@ def _run(cmd: List[str], *, timeout: int) -> None:
         )
 
 
-def _checked_size(target: Path) -> int:
-    """产物检查：在盘且非空。空壳（0 字节）不能算成功，`-ss` 踩空时会产出它。"""
+def _require_nonempty_output(target: Path) -> int:
+    """产物检查：在盘且非空。只验证文件非空，不保证视频流或实际时长正确。"""
     try:
         size = target.stat().st_size
     except OSError as e:
@@ -491,15 +270,8 @@ def _checked_size(target: Path) -> int:
         ) from e
     if size <= 0:
         raise ExportExecutionError(f"Output file is empty after ffmpeg: {target}")
+    logger.info("[HlsExport] Export completed | output=%s | bytes=%d", target, size)
     return size
-
-
-def _discard(target: Path) -> None:
-    """回收本次失败产物。目标本就不存在时是空操作；删不掉只记 warning。"""
-    try:
-        target.unlink(missing_ok=True)
-    except OSError as e:
-        logger.warning("[storage.hls] 失败产物回收失败: %s (%s)", target, e)
 
 
 def _ffmpeg_bin() -> str:

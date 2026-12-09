@@ -19,6 +19,8 @@
 from __future__ import annotations
 
 from typing import NamedTuple, Tuple
+from dataclasses import dataclass
+from pathlib import Path
 
 
 class SegmentRef(NamedTuple):
@@ -57,3 +59,19 @@ class HlsSpan(NamedTuple):
     start_ms: int             # 最早段起点
     last_start_ms: int        # 最晚段起点
     end_ms: int               # 最晚段尾
+
+
+@dataclass(frozen=True)
+class ExportResult:
+    """导出文件及本次素材快照的段数。"""
+    output_path: Path
+    size_bytes: int
+    n_source_segments: int
+
+
+@dataclass(frozen=True)
+class ClipExportResult(ExportResult):
+    """裁剪后的墙钟端点与媒体时长，来自同一次选段。"""
+    start_wall_ms: int
+    end_wall_ms: int
+    duration_ms: int

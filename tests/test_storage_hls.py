@@ -238,7 +238,7 @@ class TestFacadeSurface:
             assert not hasattr(hls, name)
 
     def test_export_and_format_are_public(self):
-        for name in ("export", "export_in_range", "ExportError", "VodEntry", "render_vod"):
+        for name in ("export_track", "export_clip", "ExportResult", "ClipExportResult", "ExportError", "VodEntry", "render_vod"):
             assert name in hls.__all__
 
     def test_init_missing_is_public(self):

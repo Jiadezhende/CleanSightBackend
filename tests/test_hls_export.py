@@ -1,22 +1,5 @@
-"""hls 导出面（`export` / `export_in_range`）单元测试。
-
-不真正调 ffmpeg —— mock `_ffmpeg_bin` 与 `subprocess.run`（I/O 边界不硬测，见
-DEVELOPMENT.md）。真素材出片与时长/画面对比由
-`integration_tests/test_hls_export.py` 覆盖。
-
-四类契约：
-
-1. **源资源检查**：无段 / 缺 init / 缺段都在 ffmpeg 之前失败，不自作主张启动执行。
-2. **临时清单**：落在独立临时目录、引用源素材绝对路径（正斜杠），不写素材目录、跑完即回收。
-3. **命令形态**：整轨 `-c copy`；区间 `-ss`/`-to` 在 `-i` 之后 + libx264/veryfast 重编码。
-4. **所有权与失败**：已有目标拒绝、失败回收本次产物与临时件、清理失败不掩盖原始异常。
-
-窗口选择（复用的 `MediaTimeline`）本身见 `tests/test_storage_hls.py`；本文件只验导出面如何
-校验窗口与区间，以及它在 ffmpeg 之前/之后各做了什么。
-"""
-
+"""导出契约：同目录清单、一次选段、媒体命令、失败残留与拒绝覆盖。"""
 import subprocess
-import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -53,10 +36,6 @@ def _contiguous(n: int, extinf_s: float = _DEFAULT_EXTINF):
     return [(TS0 + i * step_ms, extinf_s) for i in range(n)]
 
 
-def _window(start_media_ms: int, end_media_ms: int, track: str = "raw") -> hls.MediaTimeline:
-    return hls.query_timeline(_run(), track).select(start_media_ms, end_media_ms)
-
-
 def _capture(monkeypatch, *, returncode: int = 0, touch: bool = True, raises=None):
     """替换 ffmpeg 路径与 subprocess.run，返回记录 cmd / 清单内容的 dict。"""
     cap = {"calls": 0, "manifests": []}
@@ -69,7 +48,7 @@ def _capture(monkeypatch, *, returncode: int = 0, touch: bool = True, raises=Non
         if manifest is not None:
             cap["manifest_path"] = manifest
             cap["manifests"].append(manifest)
-            if manifest.exists():                       # 运行期必须存在，收尾后必须不在
+            if manifest.exists():                       # 成功与失败都保留清单
                 cap["manifest_text"] = manifest.read_text(encoding="utf-8")
         if raises is not None:
             raise raises
@@ -86,37 +65,22 @@ def _capture(monkeypatch, *, returncode: int = 0, touch: bool = True, raises=Non
     return cap
 
 
-def _capture_workdirs(monkeypatch):
-    """记录每次操作建的临时目录（模块私有 `tempfile.mkdtemp` 调用）。"""
-    created = []
-    real = tempfile.mkdtemp
-
-    def recording(*args, **kwargs):
-        path = real(*args, **kwargs)
-        created.append(Path(path))
-        return path
-
-    monkeypatch.setattr(hls_export.tempfile, "mkdtemp", recording)
-    return created
-
-
 def _out(tmp_path: Path, name: str = "out.mp4") -> Path:
     return tmp_path / name
 
 
 def _export(track: str, output_path: Path) -> int:
-    return hls.export(_run(), track, output_path=output_path)
+    return hls.export_track(_run(), track, output_path=output_path).size_bytes
 
 
-def _export_range(window, start_media_ms, end_media_ms, output_path, track="raw") -> int:
-    return hls.export_in_range(
+def _export_range(start_media_ms, end_media_ms, output_path, track="raw") -> int:
+    return hls.export_clip(
         _run(),
         track,
-        window,
         start_media_ms=start_media_ms,
         end_media_ms=end_media_ms,
         output_path=output_path,
-    )
+    ).size_bytes
 
 
 # ---------------------------------------------------------------------------
@@ -150,7 +114,7 @@ class TestExportWholeTrack:
         assert Path(cmd[-1]) == _out(tmp_storage)
 
     def test_manifest_lives_outside_the_media_dir(self, tmp_storage, monkeypatch):
-        """清单是临时资源：独立临时目录，跑完即回收，素材目录里不多一个文件。
+        """清单与 MP4 同目录，留给统一 TTL；素材目录里不多一个文件。
 
         素材目录只读、同一素材并发导出都建立在"清单不写素材目录"之上。
         """
@@ -161,7 +125,8 @@ class TestExportWholeTrack:
 
         manifest = cap["manifest_path"]
         assert not manifest.is_relative_to(hls_dir)
-        assert not manifest.exists()                    # 临时目录整个回收
+        assert manifest == _out(tmp_storage).with_suffix(".m3u8")
+        assert manifest.exists()                    # 清单留在任务目录
         assert sorted(p.name for p in hls_dir.glob("*.m3u8")) == ["raw_playlist.m3u8"]
 
     def test_manifest_uses_absolute_posix_paths(self, tmp_storage, monkeypatch):
@@ -204,7 +169,7 @@ class TestExportWholeTrack:
         text = cap["manifest_text"]
         assert "processed_segment_" in text and "raw_segment_" not in text
 
-    def test_each_operation_uses_its_own_temp_dir(self, tmp_storage, monkeypatch):
+    def test_each_output_has_its_own_manifest(self, tmp_storage, monkeypatch):
         """同一素材的并发操作互不干扰：两次导出不会撞同一个临时清单。"""
         _seed(_contiguous(2))
         cap = _capture(monkeypatch)
@@ -213,8 +178,8 @@ class TestExportWholeTrack:
         _export("raw", _out(tmp_storage, "b.mp4"))
 
         first, second = cap["manifests"]
-        assert first.parent != second.parent
-        assert not first.exists() and not second.exists()
+        assert first != second
+        assert first.exists() and second.exists()
 
     def test_source_material_is_left_untouched(self, tmp_storage, monkeypatch):
         hls_dir = _seed(_contiguous(2))
@@ -270,7 +235,7 @@ class TestExportInRange:
         _seed(_contiguous(3))
         cap = _capture(monkeypatch)
 
-        _export_range(_window(12_345, 15_678), 12_345, 15_678, _out(tmp_storage))
+        _export_range(12_345, 15_678, _out(tmp_storage))
 
         cmd = cap["cmd"]
         assert cmd[cmd.index("-ss") + 1] == "2.345"          # 12.345 − 10.000
@@ -281,7 +246,7 @@ class TestExportInRange:
         _seed(_contiguous(2))
         cap = _capture(monkeypatch)
 
-        _export_range(_window(0, 5_000), 0, 5_000, _out(tmp_storage))
+        _export_range(0, 5_000, _out(tmp_storage))
 
         cmd = cap["cmd"]
         assert cmd[cmd.index("-c:v") + 1] == "libx264"
@@ -295,18 +260,17 @@ class TestExportInRange:
         _seed(_contiguous(2))                                 # 媒体轴共 20s
         cap = _capture(monkeypatch)
 
-        assert _export_range(_window(15_000, 25_000), 15_000, 25_000, _out(tmp_storage)) > 0
+        assert _export_range(15_000, 25_000, _out(tmp_storage)) > 0
 
         cmd = cap["cmd"]
         assert cmd[cmd.index("-ss") + 1] == "5.000"
-        assert cmd[cmd.index("-to") + 1] == "15.000"          # 请求的 10s，不夹到 5s
+        assert cmd[cmd.index("-to") + 1] == "10.000"          # 轨尾截断后的结束位置
 
     def test_processed_track_works(self, tmp_storage, monkeypatch):
         _seed(_contiguous(2), track="processed")
         cap = _capture(monkeypatch)
 
-        assert _export_range(
-            _window(0, 5_000, track="processed"), 0, 5_000,
+        assert _export_range(0, 5_000,
             _out(tmp_storage), track="processed",
         ) > 0
         assert "processed_segment_" in cap["manifest_text"]
@@ -317,7 +281,7 @@ class TestExportInRange:
         cap = _capture(monkeypatch)
 
         with pytest.raises(hls.ExportRangeError, match="Invalid range"):
-            _export_range(_window(0, 20_000), start, end, _out(tmp_storage))
+            _export_range(start, end, _out(tmp_storage))
         assert cap["calls"] == 0
 
     def test_rejects_negative_start(self, tmp_storage, monkeypatch):
@@ -325,7 +289,7 @@ class TestExportInRange:
         cap = _capture(monkeypatch)
 
         with pytest.raises(hls.ExportRangeError, match="start_media_ms=-1"):
-            _export_range(_window(0, 20_000), -1, 5_000, _out(tmp_storage))
+            _export_range(-1, 5_000, _out(tmp_storage))
         assert cap["calls"] == 0
 
     def test_rejects_a_window_spanning_a_gap(self, tmp_storage, monkeypatch):
@@ -334,7 +298,7 @@ class TestExportInRange:
         cap = _capture(monkeypatch)
 
         with pytest.raises(hls.ExportRangeGapError, match=r"gap of 20\.00s"):
-            _export_range(_window(5_000, 15_000), 5_000, 15_000, _out(tmp_storage))
+            _export_range(5_000, 15_000, _out(tmp_storage))
         assert cap["calls"] == 0
 
     def test_gap_check_precedes_init_check(self, tmp_storage, monkeypatch):
@@ -343,95 +307,16 @@ class TestExportInRange:
         cap = _capture(monkeypatch)
 
         with pytest.raises(hls.ExportRangeGapError):
-            _export_range(_window(5_000, 15_000), 5_000, 15_000, _out(tmp_storage))
+            _export_range(5_000, 15_000, _out(tmp_storage))
         assert cap["calls"] == 0
 
-    def test_no_segments_precedes_window_checks(self, tmp_storage, monkeypatch):
+    def test_no_segments_precedes_source_checks(self, tmp_storage, monkeypatch):
         _seed([], with_init=True)
         cap = _capture(monkeypatch)
 
         with pytest.raises(hls.ExportNoSegments):
-            _export_range(hls.MediaTimeline([]), 0, 5_000, _out(tmp_storage))
+            _export_range(0, 5_000, _out(tmp_storage))
         assert cap["calls"] == 0
-
-
-class TestWindowValidation:
-    """窗口必须属于该轨、墙钟升序、媒体轴上首尾相接，且与当前清单落点一致。"""
-
-    def _placed(self, ref: hls.SegmentRef, media_start_ms: int, duration_s: float = 10.0):
-        return hls.PlacedSegment(
-            seg=hls.Segment(ref=ref, duration_s=duration_s), media_start_ms=media_start_ms
-        )
-
-    def test_rejects_empty_window(self, tmp_storage, monkeypatch):
-        _seed(_contiguous(2))
-        cap = _capture(monkeypatch)
-
-        with pytest.raises(hls.ExportRangeError, match="Window is empty"):
-            _export_range(hls.MediaTimeline([]), 0, 5_000, _out(tmp_storage))
-        assert cap["calls"] == 0
-
-    def test_rejects_a_window_from_another_track(self, tmp_storage, monkeypatch):
-        _seed(_contiguous(2))
-        cap = _capture(monkeypatch)
-        foreign = hls.MediaTimeline(
-            [self._placed(hls.SegmentRef(track="processed", ts_ms=TS0), 0)]
-        )
-
-        with pytest.raises(hls.ExportRangeError, match="does not belong to track"):
-            _export_range(foreign, 0, 5_000, _out(tmp_storage))
-        assert cap["calls"] == 0
-
-    def test_rejects_out_of_order_window(self, tmp_storage, monkeypatch):
-        _seed(_contiguous(2))
-        cap = _capture(monkeypatch)
-        shuffled = hls.MediaTimeline([
-            self._placed(hls.SegmentRef("raw", TS0 + 10_000), 0),
-            self._placed(hls.SegmentRef("raw", TS0), 10_000),
-        ])
-
-        with pytest.raises(hls.ExportRangeError, match="not ordered"):
-            _export_range(shuffled, 0, 5_000, _out(tmp_storage))
-        assert cap["calls"] == 0
-
-    def test_rejects_a_window_with_a_hole_in_the_media_axis(self, tmp_storage, monkeypatch):
-        """媒体轴是压紧的：相邻段的媒体落点必须首尾相接，中间空一格就是拼错了窗口。"""
-        _seed(_contiguous(2))
-        cap = _capture(monkeypatch)
-        holed = hls.MediaTimeline([
-            self._placed(hls.SegmentRef("raw", TS0), 0),
-            self._placed(hls.SegmentRef("raw", TS0 + 10_000), 11_000),
-        ])
-
-        with pytest.raises(hls.ExportRangeError, match="not contiguous"):
-            _export_range(holed, 0, 5_000, _out(tmp_storage))
-        assert cap["calls"] == 0
-
-    def test_rejects_a_window_that_no_longer_matches_the_playlist(self, tmp_storage, monkeypatch):
-        """窗口选好之后清单被追加 / 回收：落点对不上就不许导，否则墙钟元数据会静默错位。"""
-        _seed(_contiguous(2))
-        cap = _capture(monkeypatch)
-        stale = hls.MediaTimeline(
-            [self._placed(hls.SegmentRef("raw", TS0), 3_000)]     # 清单里它落在 0
-        )
-
-        with pytest.raises(hls.ExportRangeError, match="manifest changed"):
-            _export_range(stale, 3_000, 5_000, _out(tmp_storage))
-        assert cap["calls"] == 0
-
-    def test_rejects_a_start_outside_the_window(self, tmp_storage, monkeypatch):
-        _seed(_contiguous(3))
-        cap = _capture(monkeypatch)
-        window = _window(10_000, 20_000)                          # 只含第二段
-
-        with pytest.raises(hls.ExportRangeError, match="outside the selected window"):
-            _export_range(window, 5_000, 15_000, _out(tmp_storage))
-        assert cap["calls"] == 0
-
-
-# ---------------------------------------------------------------------------
-# 源资源检查
-# ---------------------------------------------------------------------------
 
 
 class TestSourceChecks:
@@ -479,7 +364,7 @@ class TestSourceChecks:
         cap = _capture(monkeypatch)
 
         with pytest.raises(hls.ExportSegmentMissing):
-            _export_range(_window(0, 5_000), 0, 5_000, _out(tmp_storage))
+            _export_range(0, 5_000, _out(tmp_storage))
         assert cap["calls"] == 0
 
 
@@ -515,7 +400,7 @@ class TestOwnership:
         assert cap["calls"] == 0
         assert source.read_bytes() == before
 
-    def test_ffmpeg_failure_cleans_product_and_temp(self, tmp_storage, monkeypatch):
+    def test_ffmpeg_failure_preserves_manifest(self, tmp_storage, monkeypatch):
         hls_dir = _seed(_contiguous(1))
         cap = _capture(monkeypatch, returncode=1)
         target = _out(tmp_storage)
@@ -524,12 +409,12 @@ class TestOwnership:
             _export("raw", target)
 
         assert not target.exists()
-        assert not cap["manifest_path"].exists()
+        assert cap["manifest_path"].exists()
         assert sorted(p.name for p in hls_dir.glob("*.m3u8")) == ["raw_playlist.m3u8"]
         # 源素材原样
         assert hls.segment_path(_run(), hls.SegmentRef("raw", TS0)).exists()
 
-    def test_ffmpeg_timeout_cleans_product(self, tmp_storage, monkeypatch):
+    def test_ffmpeg_timeout_is_domain_error(self, tmp_storage, monkeypatch):
         _seed(_contiguous(1))
         _capture(
             monkeypatch,
@@ -550,26 +435,15 @@ class TestOwnership:
             _export("raw", target)
         assert not target.exists()
 
-    def test_manifest_write_failure_cleans_temp_and_raises(self, tmp_storage, monkeypatch):
-        """清单写失败：报明确的领域异常，临时目录回收，不留下空目标。"""
+    def test_existing_manifest_is_not_overwritten(self, tmp_storage, monkeypatch):
         _seed(_contiguous(1))
-        workdirs = _capture_workdirs(monkeypatch)
-        _capture(monkeypatch)
+        cap = _capture(monkeypatch)
         target = _out(tmp_storage)
-        real_write_text = Path.write_text
-
-        def failing_write(self, *args, **kwargs):
-            if self.name == "vod.m3u8":
-                raise OSError("disk full")
-            return real_write_text(self, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "write_text", failing_write)
-
+        target.with_suffix(".m3u8").write_text("keep", encoding="utf-8")
         with pytest.raises(hls.ExportExecutionError, match="Failed to write"):
             _export("raw", target)
-
-        assert workdirs and not workdirs[0].exists()     # 临时目录整个回收
-        assert not target.exists()
+        assert cap["calls"] == 0
+        assert target.with_suffix(".m3u8").read_text() == "keep"
 
     def test_missing_product_is_a_failure(self, tmp_storage, monkeypatch):
         """ffmpeg exit 0 却没产出 = 失败，不能把"没文件"当成功。"""
@@ -598,22 +472,63 @@ class TestOwnership:
 
         with pytest.raises(hls.ExportExecutionError, match="is empty"):
             _export("raw", target)
-        assert not target.exists()
+        assert target.exists()
 
-    def test_cleanup_failure_does_not_mask_the_original_error(self, tmp_storage, monkeypatch, caplog):
-        """回收失败只记 warning：原始失败原因必须原样抛给调用方。"""
-        _seed(_contiguous(1))
-        _capture(monkeypatch, returncode=1)
-        target = _out(tmp_storage)
-        real_unlink = Path.unlink
 
-        def failing_unlink(self, *args, **kwargs):
-            if self == target:
-                raise OSError("locked")
-            return real_unlink(self, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "unlink", failing_unlink)
+@pytest.mark.parametrize("failure", [subprocess.TimeoutExpired("ffmpeg", 1), KeyboardInterrupt(), None])
+def test_partial_product_is_never_deleted(tmp_storage, monkeypatch, failure):
+    _seed(_contiguous(1))
+    _capture(monkeypatch)
+    target = _out(tmp_storage)
+    def fail(cmd, **kwargs):
+        Path(cmd[-1]).write_bytes(b"partial")
+        if failure is not None:
+            raise failure
+        return MagicMock(returncode=1, stderr="failed")
+    monkeypatch.setattr(hls_export.subprocess, "run", fail)
+    expected = KeyboardInterrupt if isinstance(failure, KeyboardInterrupt) else hls.ExportExecutionError
+    with pytest.raises(expected):
+        _export("raw", target)
+    assert target.read_bytes() == b"partial"
+    assert target.with_suffix(".m3u8").exists()
 
-        with pytest.raises(hls.ExportExecutionError, match="ffmpeg failed"):
-            _export("raw", target)
-        assert any("失败产物回收失败" in r.message for r in caplog.records)
+
+def test_clip_metadata_and_input_share_one_snapshot(tmp_storage, monkeypatch):
+    _seed(_contiguous(3))
+    cap = _capture(monkeypatch)
+    original = hls_export._read.query_timeline
+    calls = []
+    def once(*args):
+        calls.append(args)
+        return original(*args)
+    monkeypatch.setattr(hls_export._read, "query_timeline", once)
+    result = hls.export_clip(_run(), "raw", start_media_ms=5_000, end_media_ms=25_000,
+                             output_path=_out(tmp_storage))
+    assert len(calls) == 1
+    assert result.n_source_segments == 3
+    assert (result.start_wall_ms, result.end_wall_ms, result.duration_ms) == (TS0+5000, TS0+25000, 20000)
+    assert cap["manifest_text"].count("#EXTINF") == 3
+    assert "-n" in cap["cmd"] and "-y" not in cap["cmd"]
+
+
+def test_gap_outside_requested_range_does_not_reject(tmp_storage, monkeypatch):
+    _seed([(TS0, 10.0), (TS0+30_000, 10.0)])
+    _capture(monkeypatch)
+    assert _export_range(0, 5_000, _out(tmp_storage)) > 0
+
+
+def test_out_of_bounds_is_no_segments(tmp_storage, monkeypatch):
+    _seed(_contiguous(1))
+    cap = _capture(monkeypatch)
+    with pytest.raises(hls.ExportNoSegments):
+        _export_range(10_000, 20_000, _out(tmp_storage))
+    assert cap["calls"] == 0
+
+
+def test_tail_metadata_is_clamped(tmp_storage, monkeypatch):
+    _seed(_contiguous(2))
+    _capture(monkeypatch)
+    result = hls.export_clip(_run(), "raw", start_media_ms=15_000, end_media_ms=25_000,
+                             output_path=_out(tmp_storage))
+    assert (result.end_wall_ms, result.duration_ms) == (TS0+20_000, 5_000)

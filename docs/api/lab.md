@@ -8,7 +8,7 @@
 
 - 数据源：任务列表以**磁盘**（有 raw 段的任务）为准，`task_source=db` 时再用平台库（`clean_task` 表）过滤并补字段，库连不上自动退回仅磁盘；裁剪素材来自磁盘 raw 段（复用 traceback 的 `(task_id, step_id, run_id)` 文件约定）。
 - submit / download / label-probs 都收可选 `run_id`（缺省 = 该 step 最新可见 run），JSON 响应回显实际读的 `run_id`。规则见 [README › run 定位](README.md#run-定位可选-run_id)。
-- 无任何持久化状态（除失败时保留的临时 `job_dir`）；无新表。
+- 导出清单与 MP4 存于临时任务目录，由统一 TTL 回收；无新表。
 - 本组所有端点**均无鉴权、正常返回 200**。除 `GET /download` 返回二进制 mp4 外，其余均为 JSON。
 - 静态 UI：控制台 `GET /ui-f3m8/console/` 的回放工作台「送标」面板（`app/static/console`，经 `/ui-f3m8` 统一挂载 `app/static`，`html=True`）。
 - 通用约定（Base URL / Gateway / 错误模型 / 枚举）见 [README](README.md)。
@@ -142,7 +142,7 @@
 | `run_id` | int \| null | 否 | null | 锁定哪个 run；null = 该 step 最新可见 run。取自 `/tasks` 的 `run_ids[step_id]` |
 | `project_id` | int \| null | 否 | null | LS project id；为空/0 时回退 `default_project_id`（见 /config），都没有 → 400 |
 | `clips` | array | 是 | — | **≥1 段**（空 → 422），元素见下 |
-| `keep_artifacts_on_failure` | bool | 否 | true | 任一段失败时是否保留 `job_dir` 下的 mp4 供手动重试 |
+| `keep_artifacts_on_failure` | bool | 否 | true | 任一段失败时是否返回 `job_dir` 排查路径；不改变 TTL |
 
 `clips[]` 元素 `LabClipRange`：
 
@@ -151,7 +151,7 @@
 | `start_media_ms` | int | 是 | **≥0**，媒体毫秒（片内偏移，非墙钟），否则 422 |
 | `end_media_ms` | int | 是 | **≥1**，否则 422 |
 
-> **不收元数据**：LS 的 `/import` 在文件上传模式下只读 `request.FILES`，同一个 multipart 里的非文件字段一律忽略，随 clip 附带 `label`/`task_id` 之类的字段到不了 `task.data`。LS 上那条 task 唯一的溯源线索是文件名 `clip_{start_ms}_{end_ms}.mp4` 里的绝对墙钟区间。
+> **不收元数据**：LS 的 `/import` 在文件上传模式下只读 `request.FILES`，同一个 multipart 里的非文件字段一律忽略，随 clip 附带 `label`/`task_id` 之类的字段到不了 `task.data`。LS 上那条 task 唯一的溯源线索是文件名 `clip_{index}_{start_ms}_{end_ms}.mp4` 里的绝对墙钟区间。
 
 ### 响应 `200` `LabSubmitResponse`
 
@@ -186,7 +186,7 @@
 |------|------|---------------------|
 | `run_id` | int | 实际裁剪的 run（请求缺省时即解析到的最新可见 run） |
 | `project_id` | int | 实际用的 project（req 优先，否则 default 回退后的值） |
-| `job_dir` | string \| null | 临时产物目录**绝对路径**。**仅当有段失败 且 `keep_artifacts_on_failure=true`** 时非空；否则（全成功，或不要求保留）已被删除，返回 null |
+| `job_dir` | string \| null | 临时产物目录**绝对路径**。**仅当有段失败 且 `keep_artifacts_on_failure=true`** 时非空；否则返回 null；文件仍由统一 TTL 回收，默认在任务结束 30 分钟后过期 |
 | `success_count` / `failure_count` | int | 成功/失败段数，和为 `total` |
 | `clips[].start_media_ms` / `end_media_ms` | int | 请求原样回显，**任何结果都有**，供前端对号入座 |
 | `clips[].start_ms` / `end_ms` | int \| null | 后端换算的**绝对墙钟**毫秒。仅 build 成功（含上传失败）时有；`range_out_of_bounds`/`range_gap`/`ffmpeg_failed` 时 null |
@@ -231,11 +231,13 @@
 > 校验顺序：先查 LS 配置（**503**）→ 再算 project_id/校验 clips（**400**）→ 再解析 run、查段存在性（**404**）。故未配置 LS 时即便入参也非法，也先返回 503。
 > **503 与 400/404 的 body 形态不一致**：503 是 HTTPException（`{"detail":{...}}`，无 `field`/`retryable`），400/404 是业务异常体（带 `field` 或 `resource_type`）。**判分支只认 status code，别依赖 body 字段**。
 
+导出回收独立配置位于 `persistence_config.yaml` 的 `storage` 段：`enable_export_cleanup`（默认 true）、`export_ttl_seconds`（默认 1800）、`export_cleanup_interval_seconds`（默认 60）。关闭录制清理不关闭导出清理；显式关闭导出清理会保留残留并记录警告。
+
 ### 前端坑点
 
 - 单段上限 5 min、总时长 30 min、最多 20 段是默认值，实际取 [`GET /config`](#get-labconfig) 的 `limits`；圈选时前端按它先本地拦一道，减少 400。
 - 段重叠是**排序后**判的，`clips` 顺序无所谓，但两段时间区间不能相交。
-- `job_dir` 非空 = 有段失败且要求了保留；此目录**没有 TTL / 自动清理**，会一直留在 `{temp_dir}/{nonce}`（默认 `{storage_base_dir}/.lab_exports`）直到人工/运维清。别指望它过期自动消失。
+- `job_dir` 非空 = 有段失败且请求返回排查路径。目录为 `{temp_dir}/{uuid}`，默认根为 `{storage_base_dir}/.lab_exports`。清单与 MP4 共存，任务结束后默认保留 30 分钟，后台每 60 秒扫描；编码、上传、下载期间持锁，不会被回收。`keep_artifacts_on_failure` 不表示永久保留。
 - 同步端点，段多时响应慢，前端请给足超时、加 loading。
 
 ### 静默失败
@@ -244,7 +246,7 @@
 |------|------------|
 | HTTP 200 但 `failure_count>0` | 正常——单段失败不影响整请求，逐段看 `error_code` |
 | `success=true` 但 `label_studio_task_id=null` | LS 确已建任务但响应未回 id，后端按成功处理，非 bug |
-| 全成功却 `job_dir=null` | 正常——成功即清理产物，只有失败+keep 才保留 |
+| 全成功却 `job_dir=null` | 正常——只有失败+keep 才回显目录；成功与失败文件均由 TTL 回收 |
 | 反复 `ls_unreachable`/`ls_auth` | LS 配置/网络/token 问题，先走 `GET /health` 定位 |
 
 参考实现：控制台 [pages/run-label.js](../../app/static/console/pages/run-label.js) 的 `submit`。
@@ -314,7 +316,7 @@
 |------|------------|
 | 下到的视频比页面显示的时长短 | 末尾若干段仍在途（mp4v 已落、transcode+append 未完成），被有意过滤；等几秒重下即可 |
 | 反复下同一 step 每次都要等 | 正常——**不做产物缓存**，每次重新 remux。成本在磁盘 IO 不在 CPU |
-| `.lab_exports` 里有残留 `step_*.mp4` | 客户端中途断开导致清理没跑到；下次调用本接口时会顺手回收超过 30 min 的孤儿 |
+| `.lab_exports` 里有残留 `step_*.mp4` | 旧版残留，由后台导出 TTL 扫描回收，不依赖下一次下载 |
 
 ---
 

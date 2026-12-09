@@ -21,6 +21,9 @@ class CleanupConfig:
     enable_cleanup: bool = False
     cleanup_days: int = 7
     cleanup_interval_seconds: int = 3600
+    enable_export_cleanup: bool = True
+    export_ttl_seconds: int = 1800
+    export_cleanup_interval_seconds: int = 60
 
     @classmethod
     def from_yaml(cls, config_path: Optional[str] = None) -> "CleanupConfig":
