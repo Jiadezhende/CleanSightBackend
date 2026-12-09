@@ -110,7 +110,7 @@ def _build_vod_playlist(request: Request, run: RunIdentity, track: str) -> str:
         )
         for s in segments
     ]
-    return hls.render_vod(entries, map_uri=f"{base_url}/media/init/{init_token}")
+    return hls.render_vod(entries, init_uri=f"{base_url}/media/init/{init_token}")
 
 
 # HEAD 与 GET 同注册：原生 HLS 播放栈（Safari/AVPlayer 等）在取 playlist 前会自动

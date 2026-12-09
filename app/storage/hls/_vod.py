@@ -1,7 +1,7 @@
 """VOD 形态 m3u8 —— 不落盘，每次导出 / 回放请求现生成，带 `EXT-X-ENDLIST`。
 
     entries = [VodEntry(uri, s.duration_s) for s in hls.list_segments(run, track)]
-    text = hls.render_vod(entries, map_uri=uri_of_init)
+    text = hls.render_vod(entries, init_uri=uri_of_init)
 
 ## 两类消费者共享这一份格式，各自保持自己的输入语义
 
@@ -58,13 +58,16 @@ def _program_date_time(wall_ms: int) -> str:
     return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def render_vod(entries: Sequence[VodEntry], *, map_uri: str) -> str:
+def render_vod(entries: Sequence[VodEntry], *, init_uri: str) -> str:
     """有序条目 + init 引用 → VOD 形态清单全文（含 `EXT-X-ENDLIST`）。
 
     **本函数只管 m3u8 的文本格式**：URI 长什么样（绝对路径 / token 化 URL）由调用方定好了
     再交进来。
 
-    `map_uri` 必填、无默认（R4）：漏传该是 `TypeError`。fMP4 fragment 没有 `EXT-X-MAP`
+    `init_uri` 就是 `EXT-X-MAP:URI` 的取值，形态同样由调用方定（回放给签名 URL，导出给
+    绝对路径）。
+
+    `init_uri` 必填、无默认（R4）：漏传该是 `TypeError`。fMP4 fragment 没有 `EXT-X-MAP`
     就解不出 codec init，播放器与 ffmpeg 都会失败——而那是运行时才炸。
 
     `TARGETDURATION` 取 `ceil(最长 EXTINF)` 下限 1 —— RFC 8216 要求它 **≥** 每段 EXTINF，
@@ -85,7 +88,7 @@ def render_vod(entries: Sequence[VodEntry], *, map_uri: str) -> str:
         "#EXT-X-PLAYLIST-TYPE:VOD",
         f"#EXT-X-TARGETDURATION:{target_duration}",
         "#EXT-X-MEDIA-SEQUENCE:0",
-        f'#EXT-X-MAP:URI="{map_uri}"',
+        f'#EXT-X-MAP:URI="{init_uri}"',
     ]
     for e in entries:
         if e.wall_ms is not None:

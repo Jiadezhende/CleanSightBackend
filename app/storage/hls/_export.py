@@ -175,14 +175,14 @@ def _write_manifest(
     """
     entries = [
         _vod.VodEntry(
-            uri=_uri(_layout.segment_path(run, seg.ref)),
+            uri=_to_abs_posix_uri(_layout.segment_path(run, seg.ref)),
             duration_s=seg.duration_s,
         )
         for seg in segments
     ]
     try:
         with path.open("x", encoding="utf-8") as stream:
-            stream.write(_vod.render_vod(entries, map_uri=_uri(init_path)))
+            stream.write(_vod.render_vod(entries, init_uri=_to_abs_posix_uri(init_path)))
     except OSError as e:
         raise ExportExecutionError(
             f"Failed to write temporary playlist {path}: {e}"
@@ -190,8 +190,8 @@ def _write_manifest(
     return path
 
 
-def _uri(path: Path) -> str:
-    """源素材在清单里的 URI：绝对路径 + 正斜杠。"""
+def _to_abs_posix_uri(path: Path) -> str:
+    """清单里的 URI：绝对路径 + 正斜杠。"""
     return path.absolute().as_posix()
 
 
