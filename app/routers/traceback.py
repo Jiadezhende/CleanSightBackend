@@ -76,14 +76,16 @@ def _build_vod_playlist(request: Request, run: RunIdentity, track: str) -> str:
     if not hls.query_has_init(run, track):
         # 正常落盘的 run 必有 init（首段编码时产出）。缺 init 只剩首段正在编码
         # 途中（窗口极短），故 503 而非 404，让调用方按「此 run 暂不可回放」处理。
+        # 文案只带 task / step / track：文件名是落盘实现细节，对调用方没有可操作价值，
+        # 也不该为了拼它把域内的命名规则再借回路由（`init_path(...).name`）。
         raise HTTPException(
             status_code=503,
             detail={
                 "error": "HLS init segment missing",
                 "detail": (
-                    f"{hls.init_path(run, track).name} not found for "
+                    f"The {track} track's init segment is missing for "
                     f"task {task_id} step {step_id}. "
-                    "The first segment is still transcoding; it cannot be played back yet."
+                    "The first segment is still transcoding; it is not available yet."
                 ),
             },
         )

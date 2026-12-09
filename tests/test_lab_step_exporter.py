@@ -121,7 +121,7 @@ class TestErrorMapping:
         "domain_error, expected",
         [
             (hls.ExportNoSegments("No raw segments"), StepExportNoSegments),
-            (hls.ExportInitMissing("raw_init.mp4 not found"), StepExportInitMissing),
+            (hls.ExportInitMissing("raw track's init segment is missing"), StepExportInitMissing),
             (hls.ExportSegmentMissing("segment gone"), StepExportError),
             (hls.ExportExecutionError("ffmpeg failed"), StepExportError),
         ],
@@ -147,7 +147,7 @@ class TestErrorMapping:
     def test_missing_init_propagates_from_the_real_exporter(self, tmp_storage):
         _make_step([TS0], with_init=False)
 
-        with pytest.raises(StepExportInitMissing, match="raw_init.mp4 not found"):
+        with pytest.raises(StepExportInitMissing, match="raw track's init segment is missing"):
             _exporter(tmp_storage).export(make_run(TASK_ID, STEP_ID), "raw")
 
     def test_in_flight_segments_are_not_exported(self, tmp_storage):

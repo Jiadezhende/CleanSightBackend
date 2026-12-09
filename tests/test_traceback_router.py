@@ -156,8 +156,11 @@ async def test_playlist_503_when_init_missing(client, media_root):
     detail = resp.json().get("detail", {})
     assert isinstance(detail, dict)
     assert "init" in detail.get("error", "").lower()
-    # 只断言指认了缺失的具体文件，不绑定整句措辞
-    assert "raw_init.mp4" in detail.get("detail", "")
+    # 文案指认缺 init 的轨与原因，但不点名具体文件：文件名是落盘实现细节，
+    # 对调用方没有可操作价值（见 `_build_vod_playlist` 的注释）。
+    assert "raw track's init segment is missing" in detail.get("detail", "")
+    assert "task 42 step 1" in detail.get("detail", "")
+    assert "raw_init.mp4" not in detail.get("detail", "")
 
 
 @pytest.mark.asyncio

@@ -458,7 +458,7 @@ class TestSourceChecks:
         _seed(_contiguous(1), with_init=False)
         cap = _capture(monkeypatch)
 
-        with pytest.raises(hls.ExportInitMissing, match="raw_init.mp4 not found"):
+        with pytest.raises(hls.ExportInitMissing, match="raw track's init segment is missing"):
             _export("raw", _out(tmp_storage))
         assert cap["calls"] == 0
 

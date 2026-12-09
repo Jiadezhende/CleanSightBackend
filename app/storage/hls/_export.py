@@ -213,12 +213,16 @@ def export_in_range(
 
 
 def _require_init(run: RunIdentity, track: str) -> None:
-    """缺 init 就没有 codec init：先报这一档，别让 ffmpeg 用一条晦涩的退出码替我们报。"""
+    """缺 init 就没有 codec init：先报这一档，别让 ffmpeg 用一条晦涩的退出码替我们报。
+
+    文案与回放的 503 同句：只带 task / step / track。文件名（`{track}_init.mp4`）是落盘
+    实现细节，调用方无法据此做任何分支；给了反而把命名规则带到错误契约里。
+    """
     if not _layout.init_path(run, track).is_file():
         raise ExportInitMissing(
-            f"{_layout.init_name(track)} not found for task {run.task_id} step "
-            f"{run.step_id}. The first segment is still transcoding; it cannot be "
-            f"exported yet."
+            f"The {track} track's init segment is missing for task {run.task_id} "
+            f"step {run.step_id}. The first segment is still transcoding; it is not "
+            f"available yet."
         )
 
 
