@@ -1,4 +1,4 @@
-"""`app.routers.utils.runs`：取 run / 媒体轴 / 跨轨墙钟跨度。
+"""`app.routers.utils.runs`：取 run / 媒体轴。
 
 404 的文案与 `resource_id` 是对外错误体的一部分，与 ai `/temporal`、lab `/label_probs` 现有响应逐字一致。
 """
@@ -6,8 +6,7 @@
 import pytest
 
 from app.storage.hls import Track
-from app.routers.utils.runs import query_wall_span, resolve_timeline, wall_span
-from app.storage import hls
+from app.routers.utils.runs import resolve_timeline
 from app.types.exceptions import NotFoundError
 from factories import make_run, seed_hls_segments
 
@@ -62,29 +61,3 @@ class TestResolveTimeline:
 
         assert exc.value.resource_type == "Run"
         assert exc.value.resource_id == "task=1,step=2,run=12345"
-
-
-class TestWallSpan:
-    def test_union_uses_earliest_start_and_latest_end(self, tmp_storage):
-        _seed([(TS0 + 30_000, 10.0), (TS0, 10.0)], track=Track.RAW)
-        _seed([(TS0 + 5_000, 20.0)], track=Track.PROCESSED)
-        run = make_run(1, 2)
-
-        span = query_wall_span(run)
-
-        assert span is not None
-        assert span.tracks == (Track.RAW, Track.PROCESSED)
-        # 清单非升序时也必须取最早起点，而不是第一行的起点
-        assert span.start_ms == TS0
-        assert span.last_start_ms == TS0 + 30_000
-        assert span.end_ms == TS0 + 40_000
-
-    def test_no_segments_is_none(self, tmp_storage):
-        assert query_wall_span(make_run(1, 2)) is None
-
-    def test_wall_span_accepts_preloaded_metas(self, tmp_storage):
-        _seed([(TS0, 10.0)], track=Track.RAW)
-        metas = [hls.query_track(make_run(1, 2), Track.RAW)]
-        span = wall_span(metas)
-        assert span is not None and span.tracks == (Track.RAW,)
-        assert span.start_ms == TS0 and span.end_ms == TS0 + 10_000

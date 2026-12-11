@@ -382,8 +382,8 @@ async def test_timeline_track_param_switches_the_media_axis(
 
     assert raw["media_duration_ms"] == 20_000
     assert proc["media_duration_ms"] == 30_000
-    # 墙钟那组与 track 无关：恒取双轨并集
-    assert raw["duration_ms"] == proc["duration_ms"] == 30_000
+    # 墙钟范围恒取 raw，processed 追加的尾段不扩张范围。
+    assert raw["duration_ms"] == proc["duration_ms"] == 20_000
 
 
 @pytest.mark.asyncio
@@ -391,7 +391,7 @@ async def test_timeline_gap_total_is_zero_without_a_gap(client, media_root, monk
     """零断流的 step 必须报 0 —— 且**两轨都要**，哪怕两轨起止差很多。
 
     这条钉的是一个真误报：前端曾用「`duration_ms − media_duration_ms`」推断断流总量，
-    而前者是**双轨并集**墙钟跨度、后者是**单轨** Σ EXTINF，两者不同尺。推理起步晚于取流时
+    而前者是 raw 墙钟跨度、后者是所选轨 Σ EXTINF，两者不同尺。推理起步晚于取流时
     processed 首段晚于 raw 首段，于是零断流的 step 也会亮出"缺失 N 秒"。夹具刻意造成这个
     形状：两轨各自内部首尾相接（真的零空洞），但 processed 比 raw 晚起 15s。
     """
@@ -407,8 +407,64 @@ async def test_timeline_gap_total_is_zero_without_a_gap(client, media_root, monk
         assert body["has_gap"] is False
         assert "gaps" not in body
         assert body["media_duration_ms"] == 20_000
-        # 并集墙钟跨度 35s 远大于任一单轨的 20s —— 相减法在这里会算出 15s 的假空洞
-        assert body["duration_ms"] == 35_000
+        assert body["start_ms"] == _TS0_MS
+        assert body["end_ms"] == _TS0_MS + 20_000
+        assert body["duration_ms"] == 20_000
+
+
+@pytest.mark.asyncio
+async def test_raw_range_does_not_change_processed_offsets_or_gaps(client, media_root, monkeypatch):
+    make_run(9, 1, run_id=_TS0_MS)
+    seed_hls_segments(9, 1, [_TS0_MS + 5_000, _TS0_MS + 15_000], track=Track.RAW)
+    seed_hls_segments(9, 1, [_TS0_MS, _TS0_MS + 30_000], track=Track.PROCESSED)
+    _install_alarms(monkeypatch, [_alarm(1, _TS0_MS + 32_000)])
+
+    raw = (await client.get("/traceback/task/9/timeline?step_id=1&track=raw")).json()
+    processed = (await client.get("/traceback/task/9/timeline?step_id=1&track=processed")).json()
+
+    for body in (raw, processed):
+        assert (body["start_ms"], body["end_ms"], body["duration_ms"]) == (
+            _TS0_MS + 5_000, _TS0_MS + 25_000, 20_000,
+        )
+        assert body["media_duration_ms"] == 20_000
+        assert body["events"][0]["ts_ms"] == _TS0_MS + 32_000
+    assert (raw["gap_total_ms"], raw["has_gap"]) == (0, False)
+    assert (processed["gap_total_ms"], processed["has_gap"]) == (20_000, True)
+    assert raw["events"][0]["media_offset_ms"] == 20_000
+    assert processed["events"][0]["media_offset_ms"] == 12_000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("track,media_duration", [("raw", 0), ("processed", 10_000)])
+async def test_processed_only_has_zero_raw_range(
+    client, media_root, monkeypatch, track, media_duration
+):
+    run = make_run(10, 1, run_id=_TS0_MS)
+    seed_hls_segments(10, 1, [_TS0_MS], track=Track.PROCESSED)
+    _install_alarms(monkeypatch, [_alarm(1, _TS0_MS + 2_000)])
+
+    response = await client.get(f"/traceback/task/10/timeline?step_id=1&track={track}")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["run_id"] == run.run_id
+    assert (body["start_ms"], body["end_ms"], body["duration_ms"]) == (0, 0, 0)
+    assert body["media_duration_ms"] == media_duration
+    assert body["gap_total_ms"] == 0
+    assert body["events"][0]["media_offset_ms"] == (2000 if track == "processed" else 0)
+
+
+@pytest.mark.asyncio
+async def test_raw_only_keeps_range_when_processed_is_requested(client, media_root, monkeypatch):
+    seed_hls_segments(11, 1, [_TS0_MS], track=Track.RAW)
+    _install_alarms(monkeypatch, [])
+
+    body = (await client.get("/traceback/task/11/timeline?step_id=1&track=processed")).json()
+
+    assert (body["start_ms"], body["end_ms"], body["duration_ms"]) == (
+        _TS0_MS, _TS0_MS + 10_000, 10_000,
+    )
+    assert body["media_duration_ms"] == 0
+    assert (body["gap_total_ms"], body["has_gap"]) == (0, False)
 
 
 @pytest.mark.asyncio

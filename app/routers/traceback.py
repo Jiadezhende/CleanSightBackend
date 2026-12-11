@@ -29,7 +29,7 @@ from app.storage import hls, runs
 from app.types.exceptions import DatabaseError, NotFoundError
 
 from .utils.media_token import MediaToken
-from .utils.runs import resolve_run, wall_span
+from .utils.runs import resolve_run
 
 router = APIRouter(prefix="/traceback", tags=["traceback"])
 logger = logging.getLogger(__name__)
@@ -183,7 +183,7 @@ async def get_task_timeline(
     `media_offset_ms` 随 `track` 变：两轨各自独立切段，Σ EXTINF 不同。前端切轨要重取。
 
     `gap_total_ms` 是该轨累计断流时长，**必须由后端按逐段精确判据算**——前端拿
-    `duration_ms − media_duration_ms` 去凑会在零断流时误报：前者是双轨并集墙钟跨度、
+    `duration_ms − media_duration_ms` 去凑会在零断流时误报：前者是 raw 墙钟跨度、
     后者是单轨 Σ EXTINF，两者不同尺，差值里混着"两轨起止不对齐"这一项（推理起步晚于
     取流时 processed 首段必然晚于 raw 首段）。
 
@@ -202,21 +202,18 @@ async def get_task_timeline(
     )
     lo_ms: Optional[int] = None
     hi_ms: Optional[int] = None
-    span = None
+    start_ms, end_ms, duration_ms = 0, 0, 0
     timeline = empty_timeline
     gap_total_ms = 0
     if run is not None:
-        metas = [hls.query_track(run, candidate) for candidate in hls.TRACKS]
-        span = wall_span(metas)
-        meta = next(meta for meta in metas if meta.track == track)
+        raw = hls.query_track(run, hls.Track.RAW)
+        if raw.segments:
+            start_ms, end_ms = raw.wall_start_ms, raw.wall_end_ms
+            duration_ms = end_ms - start_ms
+        meta = raw if track == hls.Track.RAW else hls.query_track(run, track)
         timeline = hls.build_timeline(meta)
         gap_total_ms = meta.gap_total_ms
         lo_ms, hi_ms = runs.query_lifespan_ms(run)
-    if span is None:
-        start_ms, end_ms, duration_ms = 0, 0, 0
-    else:
-        start_ms, end_ms = span.start_ms, span.end_ms
-        duration_ms = max(0, span.end_ms - span.start_ms)
 
     # 段时长来自磁盘，告警事件来自 DB。DB 不可用时退化为「无告警标记」的时间轴，
     # 不让整条加载链路 503；DB 恢复后自动重新带回标记（自愈，无需切换任何开关）。
@@ -260,7 +257,7 @@ async def get_task_timeline(
         "step_id": step_id,
         "run_id": run.run_id if run is not None else None,
         "track": track.value,
-        # 墙钟：双轨并集的跨度（含断流空洞）
+        # 墙钟：raw 的录像跨度（含断流空洞）；缺 raw 时为 0。
         "start_ms": start_ms,
         "end_ms": end_ms,
         "duration_ms": duration_ms,

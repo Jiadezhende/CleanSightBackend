@@ -188,7 +188,7 @@ def gap_total_ms(segments: Sequence[SegmentMeta]) -> int:
     """按相邻段墙钟缺口累计的断流时长；空轨 / 单段为 0。
 
     判据：`下一段起点 − (本段起点 + EXTINF) > GAP_THRESHOLD_MS`。**别用「墙钟跨度 −
-    Σ EXTINF」去凑**：回放时间轴的墙钟跨度取双轨并集、Σ EXTINF 是单轨，差值混着两轨
+    Σ EXTINF」去凑**：回放录像范围取 raw、Σ EXTINF 属于所选轨，差值可能混着两轨
     起止不对齐。
     """
     total = 0

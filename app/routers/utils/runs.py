@@ -9,16 +9,11 @@
 缺省 `run_id` 时 `resolve_run` 返回 None 而不是 404：老前端不带 `run_id`，各端点对「这个 step
 没数据」原有的响应（404 / 全 0）保持不变，由调用方按原样处理。
 
-## 跨轨墙钟跨度
-
-`query_track` 只回答单轨。需要双轨并集时由本层分别查询后组装 `WallSpan`（`wall_span` /
-`query_wall_span`）；不承诺跨轨原子快照。任务级 / 跨 run 聚合同样留在应用层。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Optional, Sequence, Tuple
+from typing import Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -27,60 +22,6 @@ from app.storage import hls, runs
 from app.types.exceptions import NotFoundError
 
 from .media_token import MediaTokenPayload
-
-
-@dataclass(frozen=True)
-class WallSpan:
-    """一个 run 若干轨的已发布段在墙钟上的并集跨度（应用层组装，不进出域）。"""
-
-    tracks: Tuple[hls.Track, ...]   # 有段的那些轨，保持入参顺序
-    start_ms: int             # 最早段起点
-    last_start_ms: int        # 最晚段起点
-    end_ms: int               # 最晚段尾（起点 + 清单时长）
-
-
-def wall_span(metas: Sequence[hls.TrackMeta]) -> Optional[WallSpan]:
-    """把若干 `TrackMeta` 合并成墙钟并集；全都没段返回 `None`。"""
-    present = []
-    start_ms: Optional[int] = None
-    last_start_ms = 0
-    end_ms = 0
-    for meta in metas:
-        if not meta.segments:
-            continue
-        present.append(meta.track)
-        first = (
-            meta.wall_start_ms
-            if meta.wall_start_ms is not None
-            else meta.segments[0].start_ms
-        )
-        last = max(seg.start_ms for seg in meta.segments)
-        track_end = (
-            meta.wall_end_ms
-            if meta.wall_end_ms is not None
-            else max(seg.start_ms + seg.duration_ms for seg in meta.segments)
-        )
-        if start_ms is None:
-            start_ms, last_start_ms, end_ms = first, last, track_end
-        else:
-            start_ms = min(start_ms, first)
-            last_start_ms = max(last_start_ms, last)
-            end_ms = max(end_ms, track_end)
-    if start_ms is None:
-        return None
-    return WallSpan(
-        tracks=tuple(present),
-        start_ms=start_ms,
-        last_start_ms=last_start_ms,
-        end_ms=end_ms,
-    )
-
-
-def query_wall_span(
-    run: RunIdentity, tracks: Sequence[hls.Track] = hls.TRACKS,
-) -> Optional[WallSpan]:
-    """分别查询 `tracks` 各轨后合并墙钟跨度；全都没段返回 `None`。"""
-    return wall_span([hls.query_track(run, track) for track in tracks])
 
 
 def resolve_run(task_id: int, step_id: int, run_id: Optional[int]) -> Optional[RunIdentity]:

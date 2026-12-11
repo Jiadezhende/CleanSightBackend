@@ -13,10 +13,8 @@ from app.db import tasks as db_tasks
 from app.services.session.instance import session_service
 from app.services.inference.online.temporal import alarm_sink
 from app.services.inference.online.topics import DETECTION_WINDOW, SIGNALS_WINDOW_SEC
-from app.storage import runs
+from app.storage import hls, runs
 from app.storage import tasks as step_tasks
-
-from .utils.runs import query_wall_span
 
 router = APIRouter(prefix="/task", tags=["task"])
 logger = logging.getLogger(__name__)
@@ -199,27 +197,26 @@ def list_live_tasks():
 
 
 def _summarise_steps(task_id: int) -> List[dict]:
-    """该 task 下**有段**的 step 摘要，按 step_id 升序。每个 step 取最新可见 run（`run_id` 随之给出）。
+    """最新可见 run 有 raw 段的 step 摘要，按 step_id 升序。
 
-    时间戳取**双轨并集**（与 timeline 的 start_ms/end_ms 同口径）：两轨段边界不一定对齐，
-    实测有过 20+ 秒的差，故它表达的是「该 step 有画面的时间跨度」，不等于任一单轨的播放范围。
-    `last_segment_ms` 是最后一段的**起点**，不是结束时刻。
-
-    ⚠ 「两轨都没段就丢弃」（`query_wall_span` 返回 None）必须在这里补：`query_latest_by_step`
-    只看 run 可见，不看有无段；目录建了但没写成段（起流即失败）的 step 点开是黑屏。
+    时间范围只取 raw；tracks 独立列出实际有段的轨道。
+    last_segment_ms 是 raw 最晚段起点，不是结束时刻。
     """
     steps: List[dict] = []
     for run in runs.query_latest_by_step(task_id):
-        span = query_wall_span(run)
-        if span is None:
+        raw = hls.query_track(run, hls.Track.RAW)
+        if not raw.segments:
             continue
+        tracks = [hls.Track.RAW.value]
+        if hls.query_track(run, hls.Track.PROCESSED).segments:
+            tracks.append(hls.Track.PROCESSED.value)
         steps.append(
             {
                 "step_id": run.step_id,
                 "run_id": run.run_id,
-                "tracks": [track.value for track in span.tracks],
-                "start_ms": span.start_ms,
-                "last_segment_ms": span.last_start_ms,
+                "tracks": tracks,
+                "start_ms": raw.wall_start_ms,
+                "last_segment_ms": max(segment.start_ms for segment in raw.segments),
             }
         )
     return steps
@@ -234,8 +231,8 @@ def _sort_key(task: dict) -> tuple:
 def list_history_tasks():
     """历史任务清单（大屏用）：最近 10 个**已完成且能回放**的任务。无查询参数。
 
-    「已完成」= 磁盘上有段（能播） **且** 不在活跃注册表里（跑完了）。「有段」看的是各 step
-    **最新可见 run**：它没段（首段出来前就停了、只写出了检测结果）时整个 step 不进清单，即使
+    「已完成」= 磁盘上有 raw 段 **且** 不在活跃注册表里（跑完了）。「有段」看的是各 step
+    **最新可见 run**：它没有 raw 段时整个 step 不进清单，即使
     更早的 run 有录像。刻意**不看**
     `clean_task.status`——该字段由平台业务侧写入，取值集合后端无从校验，拿它过滤
     等于把清单挂在一个未知字面量上，写错就静默变空。上述两个条件后端都是权威。
@@ -251,13 +248,13 @@ def list_history_tasks():
     最新可见 run，跨 step / 跨 run 聚合不支持），且两个 step 之间可以隔任意长时间，任务级
     「min(start) ~ max(last)」会跨过中间空档，既不是任务时长也不对应任何可播放
     的东西。任务级只留 `latest_ms`（= max(steps[].last_segment_ms)）作「最近一次有画面」的
-    展示值，不成对给 start，免得被读成连续区间。
+    展示值（以 raw 为准），不成对给 start，免得被读成连续区间。
 
     **排序键 = max(steps[].run_id)**：清单里实际列出的那些 run 中最晚开跑的时刻，降序，同值
     task_id 大者优先。同一 (task, step) 下没被列出的其他代（更早的、或更新但没段的）不参与。
 
-    `last_segment_ms` 是最后一段的**起点**，不是结束时刻（差一个段长）；精确时长
-    取 timeline 的 `duration_ms`（按 playlist EXTINF 算）。
+    `last_segment_ms` 是 raw 最晚段的**起点**，不是结束时刻。录像跨度取 timeline 的
+    `duration_ms`；实际播放时长取所选轨的 `media_duration_ms`。
 
     实现是两阶段，避免每次请求全盘扫段：按 `tasks.latest_run_id`（所有 run 目录的最大 run_id，
     不看产物）粗排 → 逐个深扫。粗排键是排序键的**上界**，故收满 10 条后，下一个候选的上界已
@@ -280,7 +277,7 @@ def list_history_tasks():
 
         scanned += 1
         steps = _summarise_steps(task_id)
-        if not steps:  # 目录在但没段（起流即失败）→ 点开是黑屏，不进清单
+        if not steps:  # 最新可见 run 没有 raw 段，不进历史清单
             continue
 
         tasks.append(
