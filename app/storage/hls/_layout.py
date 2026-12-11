@@ -1,13 +1,7 @@
-"""HLS 路径与命名。段集合由每轨 segments.jsonl 索引决定，不扫描目录。
-
-段键为首帧墙钟向下取整的毫秒，路径由 run、track 和 start_ms 构造。
-"""
-
+"""HLS 纯路径与命名；不创建目录。段集合来自每轨 JSONL 索引。"""
 from __future__ import annotations
 
-import re
 from pathlib import Path
-from typing import Optional, Tuple
 
 from app.storage.utils import root as _root
 from app.types.media import wall_ms
@@ -15,97 +9,45 @@ from app.types.run import RunIdentity
 
 from .types import Track
 
-# 本域的域名 —— 全文件只出现这一次。
 _DOMAIN = "hls"
-
-# 合法轨道。两条轨各有各的 playlist 与 init，互不相干。
-TRACKS: Tuple[Track, ...] = tuple(Track)
-
-# 产物文件名 —— 内容归本域自己持有，`_root` 对其零知识。
-_SEGMENT_SUFFIX = ".mp4"
-_SIDECAR_SUFFIX = ".idx"
-
-# 段名格式，同时是 `parse_segment_start` 的校验器：斜杠、`..`、绝对路径、非法 track、非数字 ts
-# 一律匹配不上。解析方向只服务域内读回清单条目，不接外部字符串。
-_SEGMENT_RE = re.compile(r"^(?P<track>raw|processed)_segment_(?P<ts_ms>\d+)\.mp4$")
+TRACKS: tuple[Track, ...] = tuple(Track)
 
 
-def domain_dir(run: RunIdentity, *, create: bool = False) -> Path:
-    """本域在该 run 下的根目录 —— 域内所有路径函数都经它。`create` 语义见 `_root.domain_dir`。
+def domain_dir(run: RunIdentity) -> Path:
+    """定位已有 run 下的 HLS 目录，不创建任何目录。"""
+    return _root.domain_dir(run, _DOMAIN)
 
-    无前导下划线是因为同包兄弟模块与 `runs` 要用它：**包内**公开，仍不出包。
-    """
-    return _root.domain_dir(run, _DOMAIN, create=create)
 
 def ts_to_ms(ts: float) -> int:
-    """墙钟秒 → 文件名里的 `ts_ms`。**向下取整**不是四舍五入，理由见模块 docstring。
-
-    实现委托 `app.types.media.wall_ms`：HLS 与 recording 的队列标签共用同一个舍入规则。
-    """
+    """采集墙钟秒向下取整成段键毫秒。"""
     return wall_ms(ts)
 
 
 def segment_name(track: Track, start_ms: int) -> str:
-    """`(track, start_ms)` → 段文件名（域内 `parse_segment_start` 的逆运算）。
-
-    **包内公开、不出包**：写侧落盘、读侧解析与域内导出都用它；域外装配清单不需要名字
-    （回放给签名 URL、导出给素材绝对路径），定位一律走 `query_segment`。
-    """
-    return f"{track.value}_segment_{int(start_ms)}{_SEGMENT_SUFFIX}"
-
-# TODO 这段逻辑不需要单独抽象，直接内联到调用点
-def parse_segment_start(name: str, track: Track) -> Optional[int]:
-    """旧格式段名 → start_ms；非法或异轨返回 None。新索引读取不再依赖此函数。"""
-    m = _SEGMENT_RE.match(name)
-    if m is None or m.group("track") != track.value:
-        return None
-    return int(m.group("ts_ms"))
+    return f"{track.value}_segment_{start_ms}.mp4"
 
 
-def segment_path(
-    run: RunIdentity, track: Track, start_ms: int, *, create: bool = False,
-) -> Path:
-    """段文件路径。`create=True` 时确保 `hls/` 目录存在（写任何产物前用它）。"""
-    return domain_dir(run, create=create) / segment_name(track, start_ms)
+def segment_path(run: RunIdentity, track: Track, start_ms: int) -> Path:
+    return domain_dir(run) / segment_name(track, start_ms)
 
 
-def sidecar_path(run: RunIdentity, track: Track, start_ms: int) -> Path:
-    """段的逐帧 ts sidecar 路径（同名换后缀）。
-
-    **只有 raw 轨会产出它**，但本函数对任何轨道都给得出路径——"该不该写"是写侧的事。
-    """
-    return segment_path(run, track, start_ms).with_suffix(_SIDECAR_SUFFIX)
-
-
-def init_path(run: RunIdentity, track: Track) -> Path:
-    """该轨的 fMP4 init 段路径。**按 track 分开**——两轨各有各的 EXT-X-MAP，共用一个文件名
-    会让后写的那条轨指向别人的 init。
-    """
-    return domain_dir(run) / init_name(track)
+def frame_timestamps_path(run: RunIdentity, track: Track, start_ms: int) -> Path:
+    """逐帧采集时间戳文件；仅 raw 写入，float64 秒值与帧序一一对应。"""
+    return segment_path(run, track, start_ms).with_suffix(".timestamps.f64")
 
 
 def init_name(track: Track) -> str:
-    """init 段的**文件名**——LIVE playlist 的 `EXT-X-MAP:URI` 写的是它，不是绝对路径。
-
-    **包内公开、不出包**：写侧清单头、读侧解析与域内导出用它；域内导出清单外置到临时目录，
-    `EXT-X-MAP` 写的是 `init_path` 的绝对路径。定位一律走 `init_path` / `query_init`。
-    """
     return f"{track.value}_init.mp4"
 
-# TODO 在领域包里，哪些函数前边加_，哪些不用？重新规划一下，定一个合理的规范
+
+def init_path(run: RunIdentity, track: Track) -> Path:
+    return domain_dir(run) / init_name(track)
+
+
 def segment_index_path(run: RunIdentity, track: Track) -> Path:
-    """该轨已发布段的追加式 JSONL 索引路径。"""
     return domain_dir(run) / f"{track.value}_segments.jsonl"
 
 
 def stage_dir(run: RunIdentity, track: Track, start_ms: int) -> Path:
-    """该段写入事务的暂存目录。
-
-    **与目标同卷**（就在 `hls/` 里面），`os.replace` 才是原子换名而不是跨卷复制；目录名
-    **与产物同键**（不是随机 nonce），故每段最多留一份残留、重试自然复用。它匹配不上
-    `_SEGMENT_RE`，读侧枚举天然跳过。
-    """
-    return (
-        domain_dir(run)
-        / f".stage_{track.value}_{int(start_ms)}"
-    )
+    """同卷的每段暂存路径；生命周期由写入方负责。"""
+    return domain_dir(run) / f".stage_{track.value}_{start_ms}"

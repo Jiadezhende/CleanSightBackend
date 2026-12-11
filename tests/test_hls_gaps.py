@@ -110,9 +110,9 @@ class TestGaps:
         ])
         tl = _timeline_for()
 
-        assert _timeline.first_gap(tl._select(0, 20_000)) is None
-        assert _timeline.first_gap(tl._select(20_000, 40_000)) is None
-        assert _timeline.first_gap(tl._select(0, 40_000)) is not None
+        assert _timeline.first_gap(tl.select(0, 20_000)) is None
+        assert _timeline.first_gap(tl.select(20_000, 40_000)) is None
+        assert _timeline.first_gap(tl.select(0, 40_000)) is not None
 
     def test_gap_total_matches_internal_first_gap_on_the_same_snapshot(self, tmp_storage):
         """`TrackMeta.gap_total_ms` 与内部 first_gap 必须同源。"""

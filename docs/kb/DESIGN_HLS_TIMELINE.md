@@ -64,7 +64,7 @@
 
 仅 raw 段附带 `.idx`，按帧序保存原始墙钟时间戳（无头的 `float64` 秒值）。解码按段内帧号与索引一一对应，避免按媒体时间 seek 后把正确的 ts 配给错误像素。
 时间戳必须与同 run 的检测记录精确相等，避免精度中转或最近邻匹配。段定位需保住区间起点所在段，帧级边界再过滤。批量查询优先顺序迭代。
-[索引格式](../../app/storage/hls/_idx.py) · [解帧入口](../../app/storage/hls/_decode.py)
+[索引格式](../../app/storage/hls/_frame_timestamps.py) · [解帧入口](../../app/storage/hls/_decode.py)
 
 离线 worker 已将 raw 帧迭代提供给 DINOv2 Concat，用于按检测时间戳取手部画面。索引写失败时视频仍可发布，解帧会跳过缺索引的段。分割缺少所需 raw 帧时会显式失败。
 [worker 接线](../../app/services/inference/offline/worker.py) · [DINOv2 Concat](../../app/services/inference/offline/segmentation/impl/clean_dinov2_concat/segmenter.py)

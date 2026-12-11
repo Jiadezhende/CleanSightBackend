@@ -128,7 +128,8 @@ class TestErrorMapping:
         """盘上有段文件但清单没条目 = 不是段：全在途即无可导出（HLS 的清单唯一真源）。"""
         run = make_run(TASK_ID, STEP_ID)
         for ts in (TS0, TS1):
-            _layout.segment_path(run, Track.RAW, ts, create=True).write_bytes(b"fake")
+            _layout.domain_dir(run).mkdir(exist_ok=True)
+            _layout.segment_path(run, Track.RAW, ts).write_bytes(b"fake")
         _layout.init_path(run, Track.RAW).write_bytes(b"fake-init")
         _layout.segment_index_path(run, Track.RAW).write_text("", encoding="utf-8")
 

@@ -74,3 +74,24 @@ def test_invalid_migration_leaves_no_index(tmp_path, body):
         _migration.convert(source)
     assert not (tmp_path / "raw_segments.jsonl").exists()
     assert source.read_text(encoding="utf-8") == body
+
+
+def test_frame_timestamp_migration_preserves_bytes_and_source(tmp_path):
+    import struct
+    source = tmp_path / "raw_segment_123.idx"
+    payload = struct.pack("=ddd", 1786731122.204701, 1786731122.2713666, 1786731122.3380344)
+    source.write_bytes(payload)
+    target = _migration.convert_frame_timestamps(source)
+    assert target.name == "raw_segment_123.timestamps.f64"
+    assert source.read_bytes() == target.read_bytes() == payload
+    with pytest.raises(FileExistsError):
+        _migration.convert_frame_timestamps(source)
+    assert target.read_bytes() == payload
+
+
+def test_frame_timestamp_migration_rejects_wrong_source_name(tmp_path):
+    source = tmp_path / "processed_segment_123.idx"
+    source.write_bytes(b"old")
+    with pytest.raises(ValueError):
+        _migration.convert_frame_timestamps(source)
+    assert not source.with_suffix(".timestamps.f64").exists()

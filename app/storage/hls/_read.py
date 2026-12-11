@@ -125,7 +125,7 @@ def query_init(run: RunIdentity, track: Track) -> Path:
     return path
 
 
-def _select_rows(
+def select_segments(
     rows: Sequence[SegmentMeta],
     *,
     start_ts: Optional[float] = None,

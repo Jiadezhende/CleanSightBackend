@@ -66,26 +66,27 @@ class PlacedSegment:
 class MediaTimeline:
     """一条轨的段序列在媒体轴上的展开。由 `build_timeline` 构造。
 
+    `placed`、`select`、`media_offset_ms` 供包内导出协作使用，不是 facade 的独立入口。
     刻度一律**相对整条轨的原点**，取子集后也不重新归零——否则调用方手上那个绝对刻度就
     没法直接相减。逐段落点与选段是包内细节，对外只有换算。
     """
 
     def __init__(self, track: Track, placed: Sequence[PlacedSegment]):
         self.track = track
-        self._placed: Tuple[PlacedSegment, ...] = tuple(placed)
+        self.placed: Tuple[PlacedSegment, ...] = tuple(placed)
 
     # -------- 容器 --------
 
     def __len__(self) -> int:
-        return len(self._placed)
+        return len(self.placed)
 
     def __bool__(self) -> bool:
-        return bool(self._placed)
+        return bool(self.placed)
 
     @property
     def duration_ms(self) -> int:
         """媒体轴总长（Σ duration_ms）—— 与 `<video>.duration` 同源。空轨为 0。"""
-        return self._placed[-1].media_end_ms if self._placed else 0
+        return self.placed[-1].media_end_ms if self.placed else 0
 
     # -------- 换算 --------
 
@@ -95,12 +96,12 @@ class MediaTimeline:
         Raises:
             EmptyTimelineError: 空轨没有可换算的时刻。
         """
-        if not self._placed:
+        if not self.placed:
             raise EmptyTimelineError("Cannot convert media time on an empty track")
-        for placed in self._placed:
+        for placed in self.placed:
             if media_ms < placed.media_end_ms:
                 return placed.wall_ms_at(max(media_ms, placed.media_start_ms))
-        last = self._placed[-1]
+        last = self.placed[-1]
         return last.wall_ms_at(last.media_end_ms)
 
     def media_ms_at(self, wall_ms: int) -> int:
@@ -112,45 +113,45 @@ class MediaTimeline:
         Raises:
             EmptyTimelineError: 空轨没有可换算的时刻。
         """
-        if not self._placed:
+        if not self.placed:
             raise EmptyTimelineError("Cannot convert wall time on an empty track")
-        first = self._placed[0]
+        first = self.placed[0]
         if wall_ms < first.wall_start_ms:
             return 0
-        for placed in self._placed:
+        for placed in self.placed:
             if placed.wall_start_ms <= wall_ms < placed.wall_end_ms:
                 return placed.media_ms_at(wall_ms)
-        last = self._placed[-1]
+        last = self.placed[-1]
         if wall_ms >= last.wall_end_ms:
             return self.duration_ms
         # 墙钟落在空洞里：按播放顺序吸附到其后第一段的段首。
-        for placed in self._placed:
+        for placed in self.placed:
             if placed.wall_start_ms > wall_ms:
                 return placed.media_start_ms
         return self.duration_ms
 
     # -------- 包内选段 --------
 
-    def _select(self, start_media_ms: int, end_media_ms: int) -> "MediaTimeline":
+    def select(self, start_media_ms: int, end_media_ms: int) -> "MediaTimeline":
         """与 `[start_media_ms, end_media_ms)` 相交的那些段，坐标不变。"""
         return MediaTimeline(
             self.track,
             [
                 placed
-                for placed in self._placed
+                for placed in self.placed
                 # 标准区间相交：a_start < b_end AND a_end > b_start
                 if placed.media_start_ms < end_media_ms
                 and placed.media_end_ms > start_media_ms
             ],
         )
 
-    def _media_offset_ms(self, media_ms: int) -> int:
+    def media_offset_ms(self, media_ms: int) -> int:
         """相对本窗口首段起点的偏移 —— 交给 ffmpeg `-ss` 的就是这个数。
 
         取子集时 ffmpeg 会把首段的 `tfdt` 归一到 0（实测：绝对落点 100s 的子集照样得到
         `start_time=0`），所以偏移是纯减法，不需要知道整条轨的原点在哪。
         """
-        return media_ms - self._placed[0].media_start_ms
+        return media_ms - self.placed[0].media_start_ms
 
 
 def build_timeline(meta: TrackMeta) -> MediaTimeline:
@@ -210,7 +211,7 @@ def first_gap(
     timeline: MediaTimeline,
 ) -> Optional[Tuple[PlacedSegment, PlacedSegment, int]]:
     """第一处真实录制停顿 `(前段, 后段, 空洞 ms)`；没有则 None。内部导出检查用。"""
-    for cur, nxt, gap_ms in _wall_gaps(timeline._placed):
+    for cur, nxt, gap_ms in _wall_gaps(timeline.placed):
         if gap_ms > GAP_THRESHOLD_MS:
             return cur, nxt, gap_ms
     return None

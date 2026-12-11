@@ -59,7 +59,7 @@ def _fake_export(monkeypatch, *, error=None):
         )
         if error is not None:
             raise error
-        window = hls.build_timeline(hls.query_track(run, track))._select(
+        window = hls.build_timeline(hls.query_track(run, track)).select(
             media_range.start_ms, media_range.end_ms,
         )
         if not window:

@@ -344,7 +344,8 @@ class TestSourceChecks:
     def test_in_flight_segments_are_not_exported(self, tmp_storage, monkeypatch):
         run = _run()
         for ts in (TS0, TS0 + 10_000):
-            _layout.segment_path(run, Track.RAW, ts, create=True).write_bytes(b"fake")
+            _layout.domain_dir(run).mkdir(exist_ok=True)
+            _layout.segment_path(run, Track.RAW, ts).write_bytes(b"fake")
         cap = _capture(monkeypatch)
         with pytest.raises(hls.ExportNoSegments):
             _export(Track.RAW, _out(tmp_storage))

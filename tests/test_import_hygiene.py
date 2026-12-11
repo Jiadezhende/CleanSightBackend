@@ -84,7 +84,7 @@ BUDGET = {
     # 照 `app.storage.hls` 给 0.40 —— 它们量的是同一份活（见上方 ⚠ 段），给 0.20 只会让
     # 负载高的机器上这几条先于 facade 那条抖。`_read` / `types` 同理。
     "app.storage.hls._fmp4":    (set(), 0.40),   # stdlib only（ffmpeg 是运行时依赖，D5）
-    "app.storage.hls._idx":     (set(), 0.40),   # numpy 是它的货币（float64 数组）
+    "app.storage.hls._frame_timestamps":     (set(), 0.40),   # numpy 是它的货币（float64 数组）
     "app.storage.hls._write":   (set(), 0.40),   # 域货币 Frame
     "app.storage.hls._layout":  (set(), 0.40),   # stdlib only
     "app.storage.hls._segment_index": (set(), 0.40),   # stdlib + .types

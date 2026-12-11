@@ -97,7 +97,7 @@ def export_clip(
     if not snapshot.segments:
         raise ExportNoSegments(f"No {track.value} segments for {run}")
     timeline = _timeline.build_timeline(snapshot)
-    window = timeline._select(media_range.start_ms, media_range.end_ms)
+    window = timeline.select(media_range.start_ms, media_range.end_ms)
     if not window:
         raise ExportNoSegments(
             f"No {track.value} segments overlap media range "
@@ -106,7 +106,7 @@ def export_clip(
     _require_no_gap(window, track)
     init_path = _read.query_init(run, track)
 
-    rows = [placed.segment for placed in window._placed]
+    rows = [placed.segment for placed in window.placed]
     _require_segment_files(run, track, rows)
 
     actual_end = min(media_range.end_ms, window.duration_ms)
@@ -123,7 +123,7 @@ def export_clip(
         _run_clip(
             manifest,
             staged,
-            offset_s=window._media_offset_ms(media_range.start_ms) / 1000,
+            offset_s=window.media_offset_ms(media_range.start_ms) / 1000,
             duration_s=duration_ms / 1000,
         )
         size = _require_nonempty_output(staged)

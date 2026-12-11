@@ -149,7 +149,8 @@ def test_real_run_layout_is_covered(tmp_storage):
     from app.storage.hls import _layout
 
     run = runs.allocate(11, 6)
-    seg = _layout.segment_path(run, Track.RAW, 1700000000000, create=True)
+    _layout.domain_dir(run).mkdir(exist_ok=True)
+    seg = _layout.segment_path(run, Track.RAW, 1700000000000)
     seg.write_bytes(b"fake")
     step_dir = tmp_storage / "11" / "6"
     assert seg.parent.parent.parent == step_dir

@@ -1,7 +1,8 @@
-"""停止录制后，显式转换指定旧轨清单；保留旧文件，不扫描部署目录。
+"""停止录制后，显式转换指定旧轨清单或逐帧时间戳文件；保留源文件，不扫描目录。
 
 用法：python scripts/migrate_hls_index.py <path/to/raw_playlist.m3u8>
-只生成同目录 raw_segments.jsonl；已有目标时拒绝覆盖。
+清单生成同目录 segments.jsonl；raw_segment_*.idx 逐字节复制为 .timestamps.f64。
+可传多个明确文件路径；已有目标时拒绝覆盖。
 """
 from __future__ import annotations
 
@@ -54,8 +55,20 @@ def convert(playlist: Path) -> Path:
     return target
 
 
+def convert_frame_timestamps(source: Path) -> Path:
+    """只改文件命名，复制原始字节，保留 float64 秒值和源文件。"""
+    if re.fullmatch(r"raw_segment_\d+\.idx", source.name) is None:
+        raise ValueError("expected raw_segment_<start_ms>.idx")
+    payload = source.read_bytes()
+    target = source.with_suffix(".timestamps.f64")
+    with target.open("xb") as stream:
+        stream.write(payload)
+    return target
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("playlist", type=Path)
+    parser.add_argument("paths", type=Path, nargs="+")
     args = parser.parse_args()
-    print(convert(args.playlist))
+    for source in args.paths:
+        print(convert_frame_timestamps(source) if source.suffix == ".idx" else convert(source))

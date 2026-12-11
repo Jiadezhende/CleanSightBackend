@@ -4,9 +4,9 @@
     list(hls.iter_frames(run, width=W, height=H))       # 按墙钟区间流式取帧
 
 **帧带的是墙钟 ts，不是媒体轴时刻**（媒体轴被 EXTINF/tfdt 压紧过，段间断流在那条轴上不
-存在）。墙钟 ts 只存在于 sidecar，故每一帧都是「像素来自 mp4、时间来自 `.idx`」的合成物。
+存在）。墙钟 ts 只存在于 timestamps，故每一帧都是「像素来自 mp4、时间来自 `.timestamps.f64`」的合成物。
 
-## 段内帧号 = sidecar 下标
+## 段内帧号 = timestamps 下标
 
 写侧逐帧写 ts、ffmpeg 按 N 帧编出 N 帧，两者 1:1。读侧要维持它，解码命令**三处不能动**：
 
@@ -14,13 +14,13 @@
     -vf select=between(n,k1,k2)                 按**帧号**选，不是按时间
     不用 -ss                                    它按时间 seek，会让 n 的原点漂掉
 
-加 `-ss` 做"优化"不报错，表现是帧号整体平移：帧上的 ts 仍取自 sidecar、看着正确，像素却是
+加 `-ss` 做"优化"不报错，表现是帧号整体平移：帧上的 ts 仍取自 timestamps、看着正确，像素却是
 别的帧。
 
 ## 只服务 raw 轨
 
-`processed` 不落 sidecar（有意的不对称），给不出带墙钟 ts 的帧。故 `iter_frames` 连 `track`
-参数都不设，`read_segment` 收到非 raw 轨道直接 `ValueError`——不静默返回空，「这条路不通」
+`processed` 不落 timestamps（有意的不对称），给不出带墙钟 ts 的帧。故 `iter_frames` 连 `track`
+参数都不设，`_read_segment` 收到非 raw 轨道直接 `ValueError`——不静默返回空，「这条路不通」
 与「这段没数据」必须分得开。
 
 ## 区间语义
@@ -28,7 +28,7 @@
 `start_ts` / `end_ts` 是**闭区间**的墙钟秒，`None` 表示该侧不设限。两级裁剪：段级选出可能
 命中的段（省 ffmpeg 调用次数），帧级在段内选 `[k_start, k_end]`（不解无效像素）。
 
-依赖上界：`app.types`（域货币 `Frame`）+ numpy（sidecar 的货币）+ stdlib。ffmpeg 是**运行时**
+依赖上界：`app.types`（域货币 `Frame`）+ numpy（timestamps 的货币）+ stdlib。ffmpeg 是**运行时**
 依赖，`settings.ffmpeg_path` 只在函数体内 import。
 """
 
@@ -46,7 +46,7 @@ from app.types.run import RunIdentity
 
 from .types import Track
 
-from . import _idx, _layout, _read
+from . import _frame_timestamps, _layout, _read
 
 # 本模块唯一服务的轨道。见模块 docstring 的「只服务 raw 轨」。
 _RAW_TRACK = Track.RAW
@@ -60,8 +60,8 @@ _DECODE_TIMEOUT_PER_FRAME_S = 0.2
 _STDERR_TAIL_CHARS = 500
 
 
-class SidecarMissing(Exception):
-    """缺该段 sidecar（或文件为空），无法把像素还原到原始采集时间。"""
+class FrameTimestampsMissing(Exception):
+    """缺该段 timestamps（或文件为空），无法把像素还原到原始采集时间。"""
 
 
 def _require_raw(track: Track) -> None:
@@ -69,7 +69,7 @@ def _require_raw(track: Track) -> None:
     if track != _RAW_TRACK:
         raise ValueError(
             f"解码只服务 {_RAW_TRACK!r} 轨，收到 {track!r}："
-            "processed 是画完框的渲染结果、按契约不落 sidecar，给不出带墙钟 ts 的帧；"
+            "processed 是画完框的渲染结果、按契约不落 timestamps，给不出带墙钟 ts 的帧；"
             "离线反查要的本就是原始帧"
         )
 
@@ -146,13 +146,13 @@ def _run_ffmpeg(
     run: RunIdentity,
     track: Track,
     start_ms: int,
-    sidecar: np.ndarray,
+    timestamps: np.ndarray,
     k_start: int,
     k_end: int,
     width: int,
     height: int,
 ) -> Iterator[Frame]:
-    """解出段内 `[k_start, k_end]` 闭区间的帧，逐帧 yield（像素来自管道、ts 来自 `sidecar[k]`）。
+    """解出段内 `[k_start, k_end]` 闭区间的帧，逐帧 yield（像素来自管道、ts 来自 `timestamps[k]`）。
 
     这是本域**唯一的解码 I/O 边界**，测试把它换掉就能不起 ffmpeg 覆盖全部裁剪数学。
     """
@@ -191,7 +191,7 @@ def _run_ffmpeg(
                             )
                         )
                     yield Frame(
-                        timestamp=float(sidecar[k]),
+                        timestamp=float(timestamps[k]),
                         frame=np.frombuffer(buf, np.uint8).reshape((height, width, 3)),
                     )
             finally:
@@ -200,7 +200,7 @@ def _run_ffmpeg(
                 proc.wait()
 
 
-def read_segment(
+def _read_segment(
     run: RunIdentity,
     track: Track,
     start_ms: int,
@@ -222,44 +222,44 @@ def read_segment(
 
     Returns:
         帧迭代器，按段内顺序。`timestamp` **位级等于**写入时的 `frame.timestamp`
-        （sidecar 存的是 float64 原值），可直接与内存里的 ts 做 `==`。
+        （timestamps 存的是 float64 原值），可直接与内存里的 ts 做 `==`。
 
     Raises:
         ValueError: `track` 不是 raw。
-        SidecarMissing: 该段缺 `.idx` 或索引为空，无法还原原始采集时间。
+        FrameTimestampsMissing: 该段缺 `.timestamps.f64` 或索引为空，无法还原原始采集时间。
         RuntimeError: 解码短读或超时（消息带 ffmpeg stderr 尾部）。
         FileNotFoundError | OSError: 机器上没有 ffmpeg / 起不了子进程。
 
-    **缺 sidecar 默认报错**：静默跳过会让离线分析结果缺帧却不被发现；本次不提供容错跳过
+    **缺 timestamps 默认报错**：静默跳过会让离线分析结果缺帧却不被发现；本次不提供容错跳过
     模式。参数校验是即时的：本函数自己不是生成器，写错轨道在调用那一行就炸，不会潜伏到
     循环深处。
     """
     _require_raw(track)
 
-    sidecar_path = _layout.sidecar_path(run, track, start_ms)
-    if not sidecar_path.is_file():
-        raise SidecarMissing(
-            f"Sidecar is missing for {track.value} segment {start_ms} of {run}: {sidecar_path}"
+    frame_timestamps_path = _layout.frame_timestamps_path(run, track, start_ms)
+    if not frame_timestamps_path.is_file():
+        raise FrameTimestampsMissing(
+            f"Frame timestamps are missing for {track.value} segment {start_ms} of {run}: {frame_timestamps_path}"
         )
-    sidecar = _idx.read(sidecar_path)
-    if len(sidecar) == 0:
-        raise SidecarMissing(
-            f"Sidecar is empty for {track.value} segment {start_ms} of {run}: {sidecar_path}"
+    timestamps = _frame_timestamps.read(frame_timestamps_path)
+    if len(timestamps) == 0:
+        raise FrameTimestampsMissing(
+            f"Frame timestamps are empty for {track.value} segment {start_ms} of {run}: {frame_timestamps_path}"
         )
 
     # searchsorted 的返回天然自洽：k_start ∈ [0, len]、k_end ∈ [-1, len-1]，空区间
     # 一律落到 k_start > k_end。刻意不 clamp —— 把 k_end = -1（end_ts 早于本段首帧）
     # 救成 0 会把空区间误判成命中第 0 帧。
-    k_start = 0 if start_ts is None else int(np.searchsorted(sidecar, start_ts, side="left"))
+    k_start = 0 if start_ts is None else int(np.searchsorted(timestamps, start_ts, side="left"))
     k_end = (
-        len(sidecar) - 1
+        len(timestamps) - 1
         if end_ts is None
-        else int(np.searchsorted(sidecar, end_ts, side="right")) - 1
+        else int(np.searchsorted(timestamps, end_ts, side="right")) - 1
     )
     if k_start > k_end:
         return iter(())
 
-    return _run_ffmpeg(run, track, start_ms, sidecar, k_start, k_end, width, height)
+    return _run_ffmpeg(run, track, start_ms, timestamps, k_start, k_end, width, height)
 
 
 def iter_frames(
@@ -274,15 +274,15 @@ def iter_frames(
 
     **无 `track` 参数，恒为 raw。** 内存占用 O(1 帧)：每段起一次 ffmpeg、边解边出。
 
-    两级裁剪 = 轨道快照的段级区间（`_read._select_rows`）+ `read_segment`（帧级）。
+    两级裁剪 = 轨道快照的段级区间（`_read.select_segments`）+ `_read_segment`（帧级）。
     `None` 表示该侧不设限，两级都原样收——**不能拿段起始数组的首尾当时间轴首尾**，那是段
     **起始** ts，末段的段首之后还有整整一段的帧。
 
-    Raises: 同 `read_segment`（首次迭代时才发生，本函数是生成器）。
+    Raises: 同 `_read_segment`（首次迭代时才发生，本函数是生成器）。
     """
     snapshot = _read.query_track(run, _RAW_TRACK)
-    for row in _read._select_rows(snapshot.segments, start_ts=start_ts, end_ts=end_ts):
-        yield from read_segment(
+    for row in _read.select_segments(snapshot.segments, start_ts=start_ts, end_ts=end_ts):
+        yield from _read_segment(
             run, _RAW_TRACK, row.start_ms,
             width=width, height=height, start_ts=start_ts, end_ts=end_ts,
         )

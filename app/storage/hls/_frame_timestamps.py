@@ -1,4 +1,4 @@
-"""段的逐帧时间戳 sidecar：`raw_segment_{ts_ms}.idx`。
+"""段的逐帧时间戳文件：`raw_segment_{ts_ms}.timestamps.f64`。
 
 **二进制布局：float64 裸数组，每帧一条，无头无尾**（`np.ndarray.tofile` / `np.fromfile` 的
 原生字节序）。没有 magic、没有长度字段——条数由文件大小 ÷ 8 得出。
@@ -43,7 +43,7 @@ def write(path: Path, timestamps: Sequence[float]) -> None:
 def read(path: Path) -> np.ndarray:
     """回读时间戳数组（`write` 的逆运算）。
 
-    文件不存在返回**空数组**而不是抛——读侧据此跳过该段、不打断整条迭代。
+    文件不存在返回空数组；解码入口将缺失或空数组映射为 FrameTimestampsMissing。
     """
     if not path.exists():
         return np.empty(0, dtype=_DTYPE)

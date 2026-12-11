@@ -43,11 +43,11 @@ _TIMEOUT_S = 15
 # stage 目录内的固定文件名。它们**不是产物名**——产物名由 `_layout` 决定，commit 时才 rename
 # 过去；固定命名让编码步不必知道自己在为哪个段服务。
 _INIT_NAME = "init.mp4"
-# TODO 这里有无可清理的参数？
-_FRAGMENT_NAME = "fragment_0.mp4"
 # `-hls_segment_filename` 必须含 %d 模板（即便只有 1 段），配 `-start_number 0` 让产物固定为
 # fragment_0.mp4。
 _FRAGMENT_TEMPLATE = "fragment_%d.mp4"
+_START_NUMBER = 0
+_FRAGMENT_NAME = _FRAGMENT_TEMPLATE % _START_NUMBER
 _PLAYLIST_NAME = "index.m3u8"
 _LOG_NAME = "ffmpeg.log"
 
@@ -171,10 +171,9 @@ def _output_args() -> list:
         "-hls_segment_options", f"video_track_timescale={TIMESCALE}",
         "-hls_fmp4_init_filename", _INIT_NAME,
         "-hls_segment_filename", _FRAGMENT_TEMPLATE,
-        "-start_number", "0",
+        "-start_number", str(_START_NUMBER),
         "-hls_time", "99999",
         "-hls_list_size", "0",
-        "-hls_flags", "temp_file",
         "-f", "hls",
         _PLAYLIST_NAME,
     ]

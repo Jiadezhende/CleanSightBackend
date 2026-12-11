@@ -2,11 +2,11 @@
 
 每轨 {track}_segments.jsonl 保存有序 SegmentMeta（start_ms、duration_ms）。
 查询返回 TrackMeta，媒体时间轴累计整数 ms；浏览器与导出按需生成 VOD。
-原始逐帧时间戳仍存 .idx，精确对应检测记录的 float64 秒值。
+原始逐帧时间戳仍存 .timestamps.f64，精确对应检测记录的 float64 秒值。
 同一 (run, track) 的写入必须由调用方串行化。内部路径与文件格式不出包。
 """
 
-from ._decode import SidecarMissing, iter_frames
+from ._decode import FrameTimestampsMissing, iter_frames
 from ._export import (
     ExportError,
     ExportExecutionError,
@@ -59,7 +59,7 @@ __all__ = [
     "SegmentExists",
     "SegmentMeta",
     "SegmentMissing",
-    "SidecarMissing",
+    "FrameTimestampsMissing",
     "TRACKS",
     "Track",
     "TrackMeta",

@@ -187,7 +187,8 @@ def seed_hls_segments(
 
     run = make_run(task_id, step_id)
     normalised = [it if isinstance(it, tuple) else (it, default_extinf_s) for it in items]
-    domain_dir = _layout.domain_dir(run, create=True)
+    domain_dir = _layout.domain_dir(run)
+    domain_dir.mkdir(exist_ok=True)
 
     for ts_ms, extinf_s in normalised:
         path = _layout.segment_path(run, track, ts_ms)
