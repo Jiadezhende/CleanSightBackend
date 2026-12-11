@@ -27,7 +27,7 @@ run 目录只由 `runs.allocate` 建，写者只建域这一级。存储根下�
 
     from app.storage import hls, runs, tasks as step_tasks
     run = runs.query(task_id, step_id)                         # None → 404
-    meta = hls.query_track(run, "raw")                         # 交身份，拿轨道快照
+    meta = hls.query_track(run, hls.Track.RAW)                         # 交身份，拿轨道快照
     hls.query_segment(run, "raw", meta.segments[0].start_ms)   # 已校验存在的段路径
     step_tasks.list_step_ids(task_id)                          # 跨域操作归 tasks
 

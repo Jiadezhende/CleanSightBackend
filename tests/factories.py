@@ -14,6 +14,7 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
+from app.storage.hls import Track
 from app.types.alarm import Alarm
 from app.types.detection import DetBox, DetectorOutput, FrameDetection
 from app.types.frame import Frame
@@ -166,7 +167,7 @@ def seed_hls_segments(
     step_id: int,
     items,
     *,
-    track: str = "raw",
+    track: Track = Track.RAW,
     with_init: bool = True,
     default_extinf_s: float = 10.0,
 ):

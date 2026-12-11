@@ -8,6 +8,7 @@
 
 import pytest
 
+from app.storage.hls import Track
 from app.storage import hls
 from app.storage.hls import _timeline
 from factories import make_run, seed_hls_segments
@@ -22,7 +23,7 @@ def _seed(items, **kw):
     return seed_hls_segments(TASK_ID, STEP_ID, items, **kw)
 
 
-def _load(track="raw"):
+def _load(track=Track.RAW):
     return hls.query_track(make_run(TASK_ID, STEP_ID), track)
 
 

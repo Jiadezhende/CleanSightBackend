@@ -51,7 +51,8 @@ os.environ.setdefault("CLEANSIGHT_ALARM_REPORT_URL", "http://alarm.invalid/repor
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.settings import settings          # noqa: E402  —— 必须先改 storage_dir 再落盘
-from app.storage import hls, runs          # noqa: E402
+from app.storage import hls, runs
+from app.storage.hls import Track          # noqa: E402
 from app.storage.hls import _layout      # noqa: E402
 from app.types.frame import Frame          # noqa: E402
 from app.types.run import RunIdentity      # noqa: E402
@@ -133,7 +134,7 @@ def _setup(run_root: Path) -> RunIdentity:
     settings.storage_dir = str(run_root)
     run = runs.allocate(9900001, 1)
     for index in range(N_SEG):
-        hls.insert_segment(run, "raw", _frames(index))
+        hls.insert_segment(run, Track.RAW, _frames(index))
     return run
 
 
@@ -145,19 +146,19 @@ def main(keep: bool = False) -> int:
     out_dir = Path(tempfile.mkdtemp(prefix="hls-export-out-"))
     try:
         run = _setup(root)
-        segments = hls.query_track(run, "raw").segments
+        segments = hls.query_track(run, Track.RAW).segments
         check(
             "T0 素材就绪",
             len(segments) == N_SEG,
             f"segments={len(segments)} Σ_EXTINF={sum(s.duration_ms for s in segments) / 1000:.2f}s "
             f"root={root.name!r}",
         )
-        hls_dir = _layout.init_path(run, "raw").parent
+        hls_dir = _layout.init_path(run, Track.RAW).parent
         snapshot = sorted(p.name for p in hls_dir.iterdir())
 
         # ---- T1 整轨导出 ----
         whole = out_dir / "whole.mp4"
-        size = hls.export_track(run, "raw", output_path=whole).size_bytes
+        size = hls.export_track(run, Track.RAW, output_path=whole).size_bytes
         total_s = sum(s.duration_ms for s in segments) / 1000
         check("T1 整轨产物非空", size == whole.stat().st_size and size > 0, f"bytes={size}")
         check(
@@ -177,7 +178,7 @@ def main(keep: bool = False) -> int:
         # ---- T2 区间导出（起点落第二段中部） ----
         clip = out_dir / "clip.mp4"
         hls.export_clip(
-            run, "raw", hls.MediaRange(2_500, 4_500), output_path=clip,
+            run, Track.RAW, hls.MediaRange(2_500, 4_500), output_path=clip,
         )
         clip_duration = _duration_s(clip)
         check("T2 区间时长 = 区间长", abs(clip_duration - 2.0) < 0.25, f"{clip_duration:.2f}s")
@@ -189,7 +190,7 @@ def main(keep: bool = False) -> int:
         # ---- T3 轨尾截断 ----
         tail = out_dir / "tail.mp4"
         hls.export_clip(
-            run, "raw", hls.MediaRange(5_000, 8_000),
+            run, Track.RAW, hls.MediaRange(5_000, 8_000),
             output_path=tail,
         )
         tail_duration = _duration_s(tail)
@@ -206,7 +207,7 @@ def main(keep: bool = False) -> int:
         # ---- T5 已有目标拒绝覆盖 ----
         before = whole.read_bytes()
         try:
-            hls.export_track(run, "raw", output_path=whole)
+            hls.export_track(run, Track.RAW, output_path=whole)
             refused = False
         except hls.ExportExecutionError:
             refused = True
@@ -219,14 +220,14 @@ def main(keep: bool = False) -> int:
         # ---- T6 跨断流拒绝 ----
         # 造一条带真实断流的轨：第二段晚 20s 落盘
         gap_run = runs.allocate(9900002, 1)
-        hls.insert_segment(gap_run, "raw", _frames(0))
+        hls.insert_segment(gap_run, Track.RAW, _frames(0))
         shifted = [
             Frame(timestamp=f.timestamp + 20.0, frame=f.frame) for f in _frames(1)
         ]
-        hls.insert_segment(gap_run, "raw", shifted)
+        hls.insert_segment(gap_run, Track.RAW, shifted)
         try:
             hls.export_clip(
-                gap_run, "raw", hls.MediaRange(500, 2_500),
+                gap_run, Track.RAW, hls.MediaRange(500, 2_500),
                 output_path=out_dir / "gap.mp4",
             )
             rejected = False
@@ -237,7 +238,7 @@ def main(keep: bool = False) -> int:
         # ---- T7 同一素材并发导出 ----
         # 每次操作各有独立临时目录：两条线程同时导同一 run 不会撞清单、不会互相删产物。
         def _export_one(index: int) -> int:
-            return hls.export_track(run, "raw", output_path=out_dir / f"conc_{index}.mp4").size_bytes
+            return hls.export_track(run, Track.RAW, output_path=out_dir / f"conc_{index}.mp4").size_bytes
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             sizes = list(pool.map(_export_one, range(2)))
@@ -252,12 +253,12 @@ def main(keep: bool = False) -> int:
         # 把 init 写坏：文件在（过得了"缺 init"检查），但 ffmpeg 解不出 codec init → 执行失败。
         # 新语义：失败必须清掉本次临时目录、不留下 output_path 与同名清单。
         bad_run = runs.allocate(9900003, 1)
-        hls.insert_segment(bad_run, "raw", _frames(0))
-        _layout.init_path(bad_run, "raw").write_bytes(b"not-an-init-segment")
+        hls.insert_segment(bad_run, Track.RAW, _frames(0))
+        _layout.init_path(bad_run, Track.RAW).write_bytes(b"not-an-init-segment")
         temp_before = set(Path(tempfile.gettempdir()).glob("cleansight-hls-export-*"))
         broken_out = out_dir / "broken.mp4"
         try:
-            hls.export_track(bad_run, "raw", output_path=broken_out)
+            hls.export_track(bad_run, Track.RAW, output_path=broken_out)
             failed_as_expected = False
         except hls.ExportExecutionError:
             failed_as_expected = True

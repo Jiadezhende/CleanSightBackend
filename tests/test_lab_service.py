@@ -5,10 +5,12 @@
 test_lab_step_exporter.py；本文件覆盖编排（校验 → 裁剪 → 上传 → 使用权）与导出任务的归属。
 """
 
+
 from typing import List
 
 import pytest
 
+from app.storage.hls import Track
 from app.services.lab import runtime_config
 from app.services.lab import service as lab_service
 from app.services.lab.clip_builder import ClipBuildError, ClipRangeGapError, ClipRangeOutOfBoundsError
@@ -299,9 +301,9 @@ class TestExportStep:
         seen = self._patch_export(monkeypatch)
         run = make_run(1, 1)
 
-        download = lab_service.export_step(run, "processed")
+        download = lab_service.export_step(run, Track.PROCESSED)
         try:
-            assert seen == {"run": run, "track": "processed", "output_path": download.output_path}
+            assert seen == {"run": run, "track": Track.PROCESSED.value, "output_path": download.output_path}
             assert download.output_path.parent.parent == tmp_path / "exp"
             assert not download.job.closed
         finally:
@@ -311,7 +313,7 @@ class TestExportStep:
         monkeypatch.setattr(settings, "lab_export_temp_dir", "")
         self._patch_export(monkeypatch)
 
-        download = lab_service.export_step(make_run(1, 1), "raw")
+        download = lab_service.export_step(make_run(1, 1), Track.RAW)
         try:
             assert download.output_path.parent.parent == settings.storage_base_dir / ".lab_exports"
         finally:
@@ -322,7 +324,7 @@ class TestExportStep:
         seen = self._patch_export(monkeypatch, error=StepExportError("failed"))
 
         with pytest.raises(StepExportError):
-            lab_service.export_step(make_run(1, 1), "raw")
+            lab_service.export_step(make_run(1, 1), Track.RAW)
         assert seen["output_path"].read_bytes() == b"partial"
         with (seen["output_path"].parent / ".lease").open("r+b") as stream:
             assert exports.try_lock(stream)
@@ -331,8 +333,8 @@ class TestExportStep:
         monkeypatch.setattr(settings, "lab_export_temp_dir", str(tmp_path / "exp"))
         self._patch_export(monkeypatch)
 
-        first = lab_service.export_step(make_run(1, 1), "raw")
-        second = lab_service.export_step(make_run(1, 1), "raw")
+        first = lab_service.export_step(make_run(1, 1), Track.RAW)
+        second = lab_service.export_step(make_run(1, 1), Track.RAW)
         try:
             assert first.output_path != second.output_path
         finally:
@@ -343,7 +345,7 @@ class TestExportStep:
         # 真 export_track 链路：无段时在调 ffmpeg 之前就抛，任务锁也要释放
         monkeypatch.setattr(settings, "lab_export_temp_dir", str(tmp_path / "exp"))
         with pytest.raises(StepExportNoSegments):
-            lab_service.export_step(make_run(1, 1), "raw")
+            lab_service.export_step(make_run(1, 1), Track.RAW)
         (job_dir,) = (tmp_path / "exp").iterdir()
         with (job_dir / ".lease").open("r+b") as stream:
             assert exports.try_lock(stream)

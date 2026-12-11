@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from factories import make_frame
+from app.storage.hls import Track
 from app.types.detection import DetectorOutput, FrameDetection
 from app.types.run import RunIdentity
 from app.types.temporal import LabelProbs, TemporalSegment
@@ -105,7 +106,7 @@ class TestQuery:
 
         assert runs.query(1, 2) == mid
 
-    @pytest.mark.parametrize("track", ["raw", "processed"])
+    @pytest.mark.parametrize("track", [Track.RAW, Track.PROCESSED])
     def test_registered_segment_makes_a_run_visible(self, tmp_storage, monkeypatch, track):
         run = _alloc(monkeypatch, 1, 2, 10)
         hls_dir = _layout.init_path(run, track).parent
@@ -149,16 +150,16 @@ class TestRunKeyedPorts:
     def test_hls_paths_land_in_run_dir(self, tmp_storage):
         run = RunIdentity(1, 2, 10)
         base = tmp_storage / "1" / "2" / "10" / "hls"
-        assert _layout.segment_path(run, "raw", 5).parent == base
-        assert _layout.init_path(run, "raw").parent == base
-        assert _layout.segment_index_path(run, "raw").parent == base
-        assert hls.query_track(run, "raw").segments == ()
+        assert _layout.segment_path(run, Track.RAW, 5).parent == base
+        assert _layout.init_path(run, Track.RAW).parent == base
+        assert _layout.segment_index_path(run, Track.RAW).parent == base
+        assert hls.query_track(run, Track.RAW).segments == ()
 
     @pytest.mark.parametrize("write", [
         lambda run: inference.append_detections(run, [_fd(1.0)]),
         lambda run: inference.write_temporal(run, [_seg()]),
         lambda run: inference.write_label_probs(run, _probs()),
-        lambda run: hls.insert_segment(run, "raw", [make_frame(ts=1.0), make_frame(ts=1.1)]),
+        lambda run: hls.insert_segment(run, Track.RAW, [make_frame(ts=1.0), make_frame(ts=1.1)]),
     ], ids=["append_detections", "write_temporal", "write_label_probs", "insert_segment"])
     def test_write_to_missing_run_dir_fails_and_creates_nothing(self, tmp_storage, write):
         """run 已被回收（或从没分配过）：写入在文件系统层失败，不重建出僵尸目录。"""
@@ -188,8 +189,8 @@ class TestPortsOnlyTakeRunIdentity:
         lambda: inference.read_detections(1, 2),
         lambda: inference.append_detections(1, 2, [_fd(1.0)]),
         lambda: inference.write_temporal(1, 2, [_seg()]),
-        lambda: hls.query_track(1, 2, "raw"),
-        lambda: hls.insert_segment(1, 2, "raw", [make_frame(ts=1.0)]),
+        lambda: hls.query_track(1, 2, Track.RAW),
+        lambda: hls.insert_segment(1, 2, Track.RAW, [make_frame(ts=1.0)]),
     ], ids=["read_detections", "append_detections", "write_temporal", "query_track", "insert_segment"])
     def test_task_step_pair_is_rejected(self, tmp_storage, call):
         with pytest.raises(TypeError):

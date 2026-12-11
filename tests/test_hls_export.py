@@ -1,4 +1,5 @@
 """导出契约：一次快照、临时目录、无覆盖发布、清理与媒体命令。"""
+
 import errno
 import subprocess
 from pathlib import Path
@@ -6,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from app.storage.hls import Track
 from app.settings import settings
 from app.storage import hls
 from app.storage.hls import _export as hls_export, _layout
@@ -21,7 +23,7 @@ def _run():
     return make_run(TASK_ID, STEP_ID)
 
 
-def _seed(items, *, track: str = "raw", with_init: bool = True):
+def _seed(items, *, track: Track = Track.RAW, with_init: bool = True):
     return seed_hls_segments(TASK_ID, STEP_ID, items, track=track, with_init=with_init)
 
 
@@ -65,11 +67,11 @@ def _out(tmp_path: Path, name: str = "out.mp4") -> Path:
     return tmp_path / name
 
 
-def _export(track: str, output_path: Path) -> int:
+def _export(track: Track, output_path: Path) -> int:
     return hls.export_track(_run(), track, output_path=output_path).size_bytes
 
 
-def _export_range(start_media_ms, end_media_ms, output_path, track="raw") -> int:
+def _export_range(start_media_ms, end_media_ms, output_path, track=Track.RAW) -> int:
     return hls.export_clip(
         _run(), track, hls.MediaRange(start_media_ms, end_media_ms),
         output_path=output_path,
@@ -81,14 +83,14 @@ class TestExportWholeTrack:
         _seed(_contiguous(2))
         _capture(monkeypatch)
 
-        assert _export("raw", _out(tmp_storage)) == len(b"fake-mp4")
+        assert _export(Track.RAW, _out(tmp_storage)) == len(b"fake-mp4")
         assert _out(tmp_storage).read_bytes() == b"fake-mp4"
 
     def test_remuxes_never_reencodes(self, tmp_storage, monkeypatch):
         _seed(_contiguous(2))
         cap = _capture(monkeypatch)
 
-        _export("raw", _out(tmp_storage))
+        _export(Track.RAW, _out(tmp_storage))
 
         cmd = cap["cmd"]
         assert cmd[0] == "/fake/ffmpeg"
@@ -103,7 +105,7 @@ class TestExportWholeTrack:
         hls_dir = _seed(_contiguous(2))
         cap = _capture(monkeypatch)
 
-        _export("raw", _out(tmp_storage))
+        _export(Track.RAW, _out(tmp_storage))
 
         manifest = cap["manifest_path"]
         assert not manifest.is_relative_to(hls_dir)
@@ -115,10 +117,10 @@ class TestExportWholeTrack:
         hls_dir = _seed(_contiguous(2))
         cap = _capture(monkeypatch)
 
-        _export("raw", _out(tmp_storage))
+        _export(Track.RAW, _out(tmp_storage))
 
         text = cap["manifest_text"]
-        assert f'#EXT-X-MAP:URI="{_layout.init_path(_run(), "raw").absolute().as_posix()}"' in text
+        assert f'#EXT-X-MAP:URI="{_layout.init_path(_run(), Track.RAW).absolute().as_posix()}"' in text
         uris = [line for line in text.splitlines() if line and not line.startswith("#")]
         assert len(uris) == 2
         expected = {p.absolute().as_posix() for p in hls_dir.glob("raw_segment_*.mp4")}
@@ -133,18 +135,18 @@ class TestExportWholeTrack:
         _seed([(TS0, 9.8), (TS0 + 10_000, 7.5)])
         cap = _capture(monkeypatch)
 
-        _export("raw", _out(tmp_storage))
+        _export(Track.RAW, _out(tmp_storage))
 
         text = cap["manifest_text"]
         assert "#EXTINF:9.800," in text and "#EXTINF:7.500," in text
         assert "#EXTINF:10.000," not in text
 
     def test_processed_track_selects_processed_segments(self, tmp_storage, monkeypatch):
-        _seed(_contiguous(2), track="raw")
-        _seed(_contiguous(2), track="processed")
+        _seed(_contiguous(2), track=Track.RAW)
+        _seed(_contiguous(2), track=Track.PROCESSED)
         cap = _capture(monkeypatch)
 
-        _export("processed", _out(tmp_storage))
+        _export(Track.PROCESSED, _out(tmp_storage))
 
         text = cap["manifest_text"]
         assert "processed_segment_" in text and "raw_segment_" not in text
@@ -153,8 +155,8 @@ class TestExportWholeTrack:
         _seed(_contiguous(2))
         cap = _capture(monkeypatch)
 
-        _export("raw", _out(tmp_storage, "a.mp4"))
-        _export("raw", _out(tmp_storage, "b.mp4"))
+        _export(Track.RAW, _out(tmp_storage, "a.mp4"))
+        _export(Track.RAW, _out(tmp_storage, "b.mp4"))
 
         first, second = cap["manifests"]
         assert first != second
@@ -165,7 +167,7 @@ class TestExportWholeTrack:
         before = {p.name: p.read_bytes() for p in hls_dir.iterdir() if p.is_file()}
         _capture(monkeypatch)
 
-        _export("raw", _out(tmp_storage))
+        _export(Track.RAW, _out(tmp_storage))
 
         after = {p.name: p.read_bytes() for p in hls_dir.iterdir() if p.is_file()}
         assert after == before
@@ -175,7 +177,7 @@ class TestExportWholeTrack:
         cap = _capture(monkeypatch)
 
         with pytest.raises(ValueError):
-            _export("bogus", _out(tmp_storage))
+            _export(Track("bogus"), _out(tmp_storage))
         assert cap["calls"] == 0
 
     def test_refuses_to_overwrite_an_existing_target(self, tmp_storage, monkeypatch):
@@ -185,7 +187,7 @@ class TestExportWholeTrack:
         target.write_bytes(b"pre-existing")
 
         with pytest.raises(hls.ExportExecutionError, match="already exists"):
-            _export("raw", target)
+            _export(Track.RAW, target)
 
         assert cap["calls"] == 0
         assert target.read_bytes() == b"pre-existing"
@@ -193,11 +195,11 @@ class TestExportWholeTrack:
     def test_refuses_to_write_over_a_source_segment(self, tmp_storage, monkeypatch):
         _seed(_contiguous(1))
         cap = _capture(monkeypatch)
-        source = _layout.segment_path(_run(), "raw", TS0)
+        source = _layout.segment_path(_run(), Track.RAW, TS0)
         before = source.read_bytes()
 
         with pytest.raises(hls.ExportExecutionError, match="already exists"):
-            _export("raw", source)
+            _export(Track.RAW, source)
 
         assert cap["calls"] == 0
         assert source.read_bytes() == before
@@ -207,7 +209,7 @@ class TestExportWholeTrack:
         cap = _capture(monkeypatch)
 
         with pytest.raises(hls.ExportExecutionError, match="Output directory"):
-            _export("raw", tmp_storage / "missing" / "out.mp4")
+            _export(Track.RAW, tmp_storage / "missing" / "out.mp4")
         assert cap["calls"] == 0
 
     def test_ffmpeg_failure_leaves_no_target_or_work_dir(self, tmp_storage, monkeypatch):
@@ -216,12 +218,12 @@ class TestExportWholeTrack:
         target = _out(tmp_storage)
 
         with pytest.raises(hls.ExportExecutionError, match="ffmpeg failed"):
-            _export("raw", target)
+            _export(Track.RAW, target)
 
         assert not target.exists()
         assert not cap["work_dir"].exists()
         assert not list(hls_dir.glob("*.m3u8"))
-        assert _layout.segment_path(_run(), "raw", TS0).exists()
+        assert _layout.segment_path(_run(), Track.RAW, TS0).exists()
 
     def test_ffmpeg_timeout_is_domain_error(self, tmp_storage, monkeypatch):
         _seed(_contiguous(1))
@@ -229,7 +231,7 @@ class TestExportWholeTrack:
         target = _out(tmp_storage)
 
         with pytest.raises(hls.ExportExecutionError, match="timeout"):
-            _export("raw", target)
+            _export(Track.RAW, target)
         assert not target.exists()
         assert not cap["work_dir"].exists()
 
@@ -239,7 +241,7 @@ class TestExportWholeTrack:
         target = _out(tmp_storage)
 
         with pytest.raises(hls.ExportExecutionError, match="binary not found"):
-            _export("raw", target)
+            _export(Track.RAW, target)
         assert not target.exists()
         assert not cap["work_dir"].exists()
 
@@ -249,7 +251,7 @@ class TestExportWholeTrack:
         target = _out(tmp_storage)
 
         with pytest.raises(hls.ExportExecutionError, match="missing after ffmpeg"):
-            _export("raw", target)
+            _export(Track.RAW, target)
         assert not target.exists()
         assert not cap["work_dir"].exists()
 
@@ -270,7 +272,7 @@ class TestExportWholeTrack:
         monkeypatch.setattr(hls_export.subprocess, "run", touching)
 
         with pytest.raises(hls.ExportExecutionError, match="is empty"):
-            _export("raw", target)
+            _export(Track.RAW, target)
         assert not target.exists()
         assert not cap["work_dir"].exists()
 
@@ -283,7 +285,7 @@ class TestExportWholeTrack:
         )
 
         with pytest.raises(hls.ExportExecutionError, match="already exists"):
-            _export("raw", _out(tmp_storage))
+            _export(Track.RAW, _out(tmp_storage))
 
     def test_hardlink_unavailable_falls_back_to_exclusive_copy(self, tmp_storage, monkeypatch):
         _seed(_contiguous(1))
@@ -293,7 +295,7 @@ class TestExportWholeTrack:
             lambda *a, **k: (_ for _ in ()).throw(OSError(errno.EXDEV, "cross-device")),
         )
 
-        _export("raw", _out(tmp_storage))
+        _export(Track.RAW, _out(tmp_storage))
 
         assert _out(tmp_storage).read_bytes() == b"fake-mp4"
 
@@ -307,7 +309,7 @@ class TestExportWholeTrack:
         monkeypatch.setattr(hls_export.shutil, "rmtree", boom)
 
         with pytest.raises(hls.ExportExecutionError, match="ffmpeg failed"):
-            _export("raw", _out(tmp_storage))
+            _export(Track.RAW, _out(tmp_storage))
 
     def test_paths_with_spaces_and_cjk(self, tmp_path, monkeypatch):
         root = tmp_path / "素材 目录"
@@ -316,7 +318,7 @@ class TestExportWholeTrack:
         _seed(_contiguous(2))
         cap = _capture(monkeypatch)
 
-        _export("raw", tmp_path / "out.mp4")
+        _export(Track.RAW, tmp_path / "out.mp4")
 
         assert "素材 目录" in cap["manifest_text"]
         assert "\\" not in cap["manifest_text"]
@@ -325,7 +327,7 @@ class TestExportWholeTrack:
         _seed(_contiguous(1))
         cap = _capture(monkeypatch)
 
-        _export("raw", _out(tmp_storage))
+        _export(Track.RAW, _out(tmp_storage))
 
         assert cap["kwargs"]["encoding"] == "utf-8"
         assert cap["kwargs"]["errors"] == "replace"
@@ -336,32 +338,32 @@ class TestSourceChecks:
         _seed([])
         cap = _capture(monkeypatch)
         with pytest.raises(hls.ExportNoSegments, match="No raw segments"):
-            _export("raw", _out(tmp_storage))
+            _export(Track.RAW, _out(tmp_storage))
         assert cap["calls"] == 0
 
     def test_in_flight_segments_are_not_exported(self, tmp_storage, monkeypatch):
         run = _run()
         for ts in (TS0, TS0 + 10_000):
-            _layout.segment_path(run, "raw", ts, create=True).write_bytes(b"fake")
+            _layout.segment_path(run, Track.RAW, ts, create=True).write_bytes(b"fake")
         cap = _capture(monkeypatch)
         with pytest.raises(hls.ExportNoSegments):
-            _export("raw", _out(tmp_storage))
+            _export(Track.RAW, _out(tmp_storage))
         assert cap["calls"] == 0
 
     def test_missing_init_fails_before_ffmpeg(self, tmp_storage, monkeypatch):
         _seed(_contiguous(1), with_init=False)
         cap = _capture(monkeypatch)
         with pytest.raises(hls.InitMissing, match="raw track's init segment is missing"):
-            _export("raw", _out(tmp_storage))
+            _export(Track.RAW, _out(tmp_storage))
         assert cap["calls"] == 0
 
     def test_missing_segment_file_fails_before_ffmpeg(self, tmp_storage, monkeypatch):
         run = _run()
         _seed(_contiguous(2))
-        _layout.segment_path(run, "raw", TS0 + 10_000).unlink()
+        _layout.segment_path(run, Track.RAW, TS0 + 10_000).unlink()
         cap = _capture(monkeypatch)
         with pytest.raises(hls.ExportSegmentMissing, match="raw_segment_1700000010000.mp4"):
-            _export("raw", _out(tmp_storage))
+            _export(Track.RAW, _out(tmp_storage))
         assert cap["calls"] == 0
 
 
@@ -395,7 +397,7 @@ class TestExportInRange:
         cap = _capture(monkeypatch)
 
         result = hls.export_clip(
-            _run(), "raw", hls.MediaRange(15_000, 25_000),
+            _run(), Track.RAW, hls.MediaRange(15_000, 25_000),
             output_path=_out(tmp_storage),
         )
 
@@ -444,7 +446,7 @@ class TestExportInRange:
     def test_missing_segment_in_range_also_fails(self, tmp_storage, monkeypatch):
         run = _run()
         _seed(_contiguous(2))
-        _layout.segment_path(run, "raw", TS0).unlink()
+        _layout.segment_path(run, Track.RAW, TS0).unlink()
         cap = _capture(monkeypatch)
         with pytest.raises(hls.ExportSegmentMissing):
             _export_range(0, 5_000, _out(tmp_storage))
@@ -463,7 +465,7 @@ class TestExportInRange:
         monkeypatch.setattr(hls_export._read, "query_track", once)
 
         result = hls.export_clip(
-            _run(), "raw", hls.MediaRange(5_000, 25_000),
+            _run(), Track.RAW, hls.MediaRange(5_000, 25_000),
             output_path=_out(tmp_storage),
         )
 
@@ -491,7 +493,7 @@ class TestExportInRange:
         _seed(_contiguous(2))
         _capture(monkeypatch)
         result = hls.export_clip(
-            _run(), "raw", hls.MediaRange(15_000, 25_000),
+            _run(), Track.RAW, hls.MediaRange(15_000, 25_000),
             output_path=_out(tmp_storage),
         )
         assert (result.end_wall_ms, result.duration_ms) == (TS0 + 20_000, 5_000)

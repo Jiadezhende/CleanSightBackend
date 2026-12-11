@@ -19,10 +19,10 @@ from pathlib import Path
 from typing import List, Sequence
 
 from app.types.run import RunIdentity
-from . import _layout, _read, _timeline, _vod
+from . import _layout, _read, _timeline, _m3u8
 from ._read import NoSegments, SegmentMissing
 from ._timeline import MediaTimeline
-from .types import ClipExportResult, ExportResult, MediaRange, SegmentMeta
+from .types import Track, ClipExportResult, ExportResult, MediaRange, SegmentMeta
 
 logger = logging.getLogger(__name__)
 _CLIP_PRESET = "veryfast"
@@ -59,13 +59,12 @@ class ExportExecutionError(ExportError):
     """执行或产物失败：ffmpeg 非零退出 / 超时 / 缺二进制、临时清单写失败、目标冲突、产物缺失或为空。"""
 
 
-def export_track(run: RunIdentity, track: str, *, output_path: Path) -> ExportResult:
+def export_track(run: RunIdentity, track: Track, *, output_path: Path) -> ExportResult:
     """转封装当前已登记段；缺段/init、目标冲突或执行失败时抛领域异常。"""
-    _layout.require_track(track)
     snapshot = _read.query_track(run, track)
     rows: List[SegmentMeta] = list(snapshot.segments)
     if not rows:
-        raise ExportNoSegments(f"No {track} segments for {run}")
+        raise ExportNoSegments(f"No {track.value} segments for {run}")
     init_path = _read.query_init(run, track)
     _require_segment_files(run, track, rows)
     target = Path(output_path)
@@ -86,23 +85,22 @@ def export_track(run: RunIdentity, track: str, *, output_path: Path) -> ExportRe
 
 
 def export_clip(
-    run: RunIdentity, track: str, media_range: MediaRange, *, output_path: Path,
+    run: RunIdentity, track: Track, media_range: MediaRange, *, output_path: Path,
 ) -> ClipExportResult:
     """裁剪媒体半开区间；先校验范围、选段、断流，再检查素材与执行。
 
     无轨或区间完全出界均抛 ExportNoSegments；非法范围抛 ExportRangeError。
     返回的 duration_ms 是轨尾截断后的媒体时长，不是墙钟差或探测时长。
     """
-    _layout.require_track(track)
     _require_media_range(media_range)
     snapshot = _read.query_track(run, track)
     if not snapshot.segments:
-        raise ExportNoSegments(f"No {track} segments for {run}")
+        raise ExportNoSegments(f"No {track.value} segments for {run}")
     timeline = _timeline.build_timeline(snapshot)
     window = timeline._select(media_range.start_ms, media_range.end_ms)
     if not window:
         raise ExportNoSegments(
-            f"No {track} segments overlap media range "
+            f"No {track.value} segments overlap media range "
             f"[{media_range.start_ms}, {media_range.end_ms}) for {run}"
         )
     _require_no_gap(window, track)
@@ -183,7 +181,7 @@ def _require_media_range(media_range: MediaRange) -> None:
 
 
 def _require_segment_files(
-    run: RunIdentity, track: str, rows: Sequence[SegmentMeta],
+    run: RunIdentity, track: Track, rows: Sequence[SegmentMeta],
 ) -> None:
     """清单登记过的段必须都还在盘上。
 
@@ -194,12 +192,12 @@ def _require_segment_files(
         path = _layout.segment_path(run, track, row.start_ms)
         if not path.is_file():
             raise ExportSegmentMissing(
-                f"{_layout.segment_name(track, row.start_ms)} is registered in the {track} "
+                f"{_layout.segment_name(track, row.start_ms)} is registered in the {track.value} "
                 f"playlist but missing on disk: {path}"
             )
 
 
-def _require_no_gap(window: MediaTimeline, track: str) -> None:
+def _require_no_gap(window: MediaTimeline, track: Track) -> None:
     """区间跨真实断流即拒绝——成片会声称一段并不存在的连续录像。
 
     断流判据（阈值 + 墙钟空隙）在 `_timeline`，与 `TrackMeta.gap_total_ms` 同源。
@@ -216,12 +214,10 @@ def _require_no_gap(window: MediaTimeline, track: str) -> None:
         f"claim continuous footage that does not exist"
     )
 
-# TODO 建议把清单完整生命周期：构造、uri_encoder(可选)编码、渲染成str（注意不负责写入文件）的流程整合成一个_m3u8里的函数
-# 目前这套编排在_export,_read都有重复
 def _write_manifest(
     path: Path,
     run: RunIdentity,
-    track: str,
+    track: Track,
     rows: Sequence[SegmentMeta],
     *,
     init_path: Path,
@@ -232,16 +228,17 @@ def _write_manifest(
     HLS demuxer 按**清单自身所在目录**解析相对 URI，所以素材不在清单旁边时必须写绝对路径。
     URI 用正斜杠：Windows 反斜杠形态 ffmpeg 解析不到（实测首段即失败）。
     """
-    entries = [
-        _vod.VodEntry(
-            uri=_to_abs_posix_uri(_layout.segment_path(run, track, row.start_ms)),
-            duration_s=row.duration_ms / 1000,
-        )
-        for row in rows
-    ]
+    text = _m3u8.render(
+        run, track, rows,
+        init_uri_encoder=lambda run, track: _to_abs_posix_uri(init_path),
+        segment_uri_encoder=lambda run, track, start_ms: _to_abs_posix_uri(
+            _layout.segment_path(run, track, start_ms)
+        ),
+        include_program_date_time=False,
+    )
     try:
         with path.open("x", encoding="utf-8") as stream:
-            stream.write(_vod.render_vod(entries, init_uri=_to_abs_posix_uri(init_path)))
+            stream.write(text)
     except OSError as e:
         raise ExportExecutionError(
             f"Failed to write temporary playlist {path}: {e}"

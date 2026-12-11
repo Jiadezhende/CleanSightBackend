@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app.storage.hls import Track
 from app.db import tasks as db_tasks
 from app.main import app
 from factories import make_session, make_run, seed_hls_segments
@@ -46,7 +47,7 @@ def _install_registry(monkeypatch, cqs):
     )
 
 
-def _write_segments(task_id, step_id, *, tracks=("raw",), ts_ms=1_000, run_id=None):
+def _write_segments(task_id, step_id, *, tracks=(Track.RAW,), ts_ms=1_000, run_id=None):
     """每条 track 在该 step 的 run（`make_run`，给了 `run_id` 就按它建）的 `hls/` 下造一段并登记
     进清单。返回 hls 域目录。"""
     make_run(task_id, step_id, run_id=run_id)
@@ -118,7 +119,7 @@ class TestHistoryList:
 
         前端照 playlist 的默认 track=processed 打过去会 404，只能按这里给的挑。
         """
-        _write_segments(101, 1, tracks=("raw",))
+        _write_segments(101, 1, tracks=(Track.RAW,))
         _install_registry(monkeypatch, [])
         _install_db(monkeypatch, [])
 
@@ -129,7 +130,7 @@ class TestHistoryList:
             {
                 "step_id": 1,
                 "run_id": runs.query(101, 1).run_id,
-                "tracks": ["raw"],
+                "tracks": [Track.RAW],
                 "start_ms": 1000,
                 "last_segment_ms": 1000,
             }
@@ -137,19 +138,19 @@ class TestHistoryList:
 
     @pytest.mark.asyncio
     async def test_dual_track_step_reports_both(self, monkeypatch, tmp_storage):
-        _write_segments(101, 1, tracks=("raw", "processed"))
+        _write_segments(101, 1, tracks=(Track.RAW, Track.PROCESSED))
         _install_registry(monkeypatch, [])
         _install_db(monkeypatch, [])
 
         payload = (await _get("/task/history")).json()
 
-        assert payload["tasks"][0]["steps"][0]["tracks"] == ["raw", "processed"]
+        assert payload["tasks"][0]["steps"][0]["tracks"] == [Track.RAW, Track.PROCESSED]
 
     @pytest.mark.asyncio
     async def test_step_span_takes_union_of_both_tracks(self, monkeypatch, tmp_storage):
         """step 时间跨度取双轨并集：两轨段边界不对齐时，起点、终点可以各来自不同轨。"""
-        seed_hls_segments(101, 1, [1_000, 5_000], track="raw")        # 起点在 raw
-        seed_hls_segments(101, 1, [3_000, 9_000], track="processed")  # 终点在 processed
+        seed_hls_segments(101, 1, [1_000, 5_000], track=Track.RAW)        # 起点在 raw
+        seed_hls_segments(101, 1, [3_000, 9_000], track=Track.PROCESSED)  # 终点在 processed
         _install_registry(monkeypatch, [])
         _install_db(monkeypatch, [])
 

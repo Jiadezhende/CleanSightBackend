@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from app.storage import hls
 from app.types.exceptions import ValidationError
 from app.types.run import RunIdentity
 from app.storage import exports
@@ -214,7 +215,7 @@ class StepDownload:
     job: exports.ExportJob
 
 
-def export_step(run: RunIdentity, track: str) -> StepDownload:
+def export_step(run: RunIdentity, track: hls.Track) -> StepDownload:
     """把该 run 某轨全部落盘段 remux 成单个 mp4，返回产物与使用权（调用方在响应结束时释放锁）。
 
     异常即 `step_exporter.export_track` 的三档：`StepExportNoSegments` / `StepExportInitMissing` /

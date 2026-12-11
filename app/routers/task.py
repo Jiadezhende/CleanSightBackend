@@ -217,7 +217,7 @@ def _summarise_steps(task_id: int) -> List[dict]:
             {
                 "step_id": run.step_id,
                 "run_id": run.run_id,
-                "tracks": list(span.tracks),
+                "tracks": [track.value for track in span.tracks],
                 "start_ms": span.start_ms,
                 "last_segment_ms": span.last_start_ms,
             }

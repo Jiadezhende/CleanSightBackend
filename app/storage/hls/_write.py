@@ -15,7 +15,7 @@ from app.types.frame import Frame
 from app.types.run import RunIdentity
 
 from . import _encode, _fmp4, _idx, _layout, _segment_index
-from .types import SegmentMeta
+from .types import Track, SegmentMeta
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +26,7 @@ class SegmentExists(Exception):
 
 def insert_segment(
     run: RunIdentity,
-    track: str,
+    track: Track,
     frames: Sequence[Frame],
 ) -> SegmentMeta:
     """把一段帧写成该 run 下 `track` 轨的一个 HLS 段，返回它的元信息。
@@ -57,9 +57,8 @@ def insert_segment(
     覆盖前段的画面，且它只在 fragment 结构与预期不符时发生，属系统性问题）；**sidecar 写
     失败只 warning**（它只服务离线反查，读侧本就把缺 sidecar 视为该段不可反查）。
     """
-    _layout.require_track(track)
     if not frames:
-        raise ValueError(f"frames 为空，无法生成段: {run} track={track}")
+        raise ValueError(f"frames 为空，无法生成段: {run} track={track.value}")
 
     start_ts = frames[0].timestamp
     start_ms = _layout.ts_to_ms(start_ts)
@@ -72,7 +71,7 @@ def insert_segment(
         raise SegmentExists(f"Segment already exists: {segment_name} for {run}")
     if any(seg.start_ms == start_ms for seg in segments):
         raise SegmentExists(
-            f"Segment already registered in the {track} segment index: {segment_name} for {run}"
+            f"Segment already registered in the {track.value} segment index: {segment_name} for {run}"
         )
 
     # 编码帧率与媒体时长同源：fps 传给 ffmpeg；duration_ms 同时用于索引、VOD 和 tfdt 累计。
@@ -102,7 +101,7 @@ def insert_segment(
                 )
 
         # ③ commit —— 顺序即 W8，三条写反都不报错
-        if track == "raw":
+        if track == Track.RAW:
             # 只有 raw 轨产出 sidecar：processed 是渲染结果、离线不消费
             try:
                 _idx.write(

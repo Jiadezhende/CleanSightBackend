@@ -17,12 +17,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
-from typing import Callable, Literal, Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from app.types.run import RunIdentity
 
-Track = Literal["raw", "processed"]
+class Track(str, Enum):
+    RAW = "raw"
+    PROCESSED = "processed"
 
 
 @dataclass(frozen=True)
@@ -68,8 +71,9 @@ class MediaRange:
     end_ms: int
 
 
-# 上游把资源身份转换为 URI：`start_ms is None` 表示 init，整数表示视频段。
-UriEncoder = Callable[[RunIdentity, Track, Optional[int]], str]
+# 两类资源分别编码，不使用空段键表示 init。
+InitUriEncoder = Callable[[RunIdentity, Track], str]
+SegmentUriEncoder = Callable[[RunIdentity, Track, int], str]
 
 
 @dataclass(frozen=True)

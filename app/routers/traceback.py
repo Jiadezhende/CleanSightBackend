@@ -40,45 +40,35 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
-def _no_segments(task_id: int, step_id: int, track: str) -> NotFoundError:
+def _no_segments(task_id: int, step_id: int, track: hls.Track) -> NotFoundError:
     return NotFoundError(
-        f"No {track} segments for task {task_id} step {step_id} "
+        f"No {track.value} segments for task {task_id} step {step_id} "
         f"(wrong track, or the first segment is still transcoding)",
         resource_type="Segments",
-        resource_id=f"task={task_id},step={step_id},track={track}",
+        resource_id=f"task={task_id},step={step_id},track={track.value}",
     )
 
 
-def _media_uri_encoder(request: Request) -> hls.UriEncoder:
-    """闭包：把 `(run, track, start_ms)` 编码成 `/media/*` 的签名 URL。
-
-    `start_ms is None` 表示 init，整数表示视频段；`0` 是合法段起点。闭包捕获 base_url、
-    signer 与有效期配置，按资源类型选择 token 的 kind 和媒体路由。视频领域不导入
-    `MediaToken`，只负责调用这个函数。
-    """
+def _media_uri_encoders(request: Request) -> tuple[hls.InitUriEncoder, hls.SegmentUriEncoder]:
+    """分别签发 init 与段 URL，领域不解释 token 或 HTTP 路由。"""
     base_url = str(request.base_url).rstrip("/")
     signer = MediaToken.default()
 
-    def encode(
-        run: RunIdentity, track: hls.Track, start_ms: Optional[int],
-    ) -> str:
-        is_init = start_ms is None
-        kind = "init" if is_init else "segment"
+    def encode_init(run: RunIdentity, track: hls.Track) -> str:
+        token = signer.sign(run.task_id, run.step_id, "init", track=track.value, run_id=run.run_id)
+        return f"{base_url}/media/init/{token}"
+
+    def encode_segment(run: RunIdentity, track: hls.Track, start_ms: int) -> str:
         token = signer.sign(
-            run.task_id,
-            run.step_id,
-            kind,  # type: ignore[arg-type]
-            track=track,
-            ts_ms=None if is_init else start_ms,
-            run_id=run.run_id,
+            run.task_id, run.step_id, "segment", track=track.value,
+            ts_ms=start_ms, run_id=run.run_id,
         )
-        route = "init" if is_init else "segment"
-        return f"{base_url}/media/{route}/{token}"
+        return f"{base_url}/media/segment/{token}"
 
-    return encode
+    return encode_init, encode_segment
 
 
-def _build_vod_playlist(request: Request, run: RunIdentity, track: str) -> str:
+def _build_vod_playlist(request: Request, run: RunIdentity, track: hls.Track) -> str:
     """构造 VOD m3u8 文本体（供 `get_task_playlist` 使用）。
 
     分工：**段、EXTINF 与 m3u8 骨架**都由 `hls.build_playlist` 出；本函数只提供 URI 编码器
@@ -90,7 +80,10 @@ def _build_vod_playlist(request: Request, run: RunIdentity, track: str) -> str:
     **段检查在 init 检查之前**：不存在的资源不能先撞上"缺 init"而得到 503（"请重试"语义）。
     """
     try:
-        return hls.build_playlist(run, track, uri_encoder=_media_uri_encoder(request))
+        init_encoder, segment_encoder = _media_uri_encoders(request)
+        return hls.build_playlist(
+            run, track, init_uri_encoder=init_encoder, segment_uri_encoder=segment_encoder,
+        )
     except hls.NoSegments as e:
         raise _no_segments(run.task_id, run.step_id, track) from e
     except hls.InitMissing as e:
@@ -129,7 +122,7 @@ async def get_task_playlist(
     request: Request,
     task_id: int,
     step_id: int = Query(..., description="洗消步骤 id（必填，仅返回该 step 的回放）"),
-    track: str = Query(default="processed", pattern="^(raw|processed)$"),
+    track: hls.Track = Query(default=hls.Track.PROCESSED),
     run_id: Optional[int] = Query(default=None, description="锁定哪个 run；缺省 = 该 step 最新可见 run"),
 ):
     """单个洗消步骤的完整回放 VOD m3u8（动态生成，带 #EXT-X-ENDLIST）。
@@ -160,9 +153,8 @@ async def get_task_playlist(
 async def get_task_timeline(
     task_id: int,
     step_id: int = Query(..., description="洗消步骤 id（必填，仅返回该 step 的事件）"),
-    track: str = Query(
-        default="raw",
-        pattern="^(raw|processed)$",
+    track: hls.Track = Query(
+        default=hls.Track.RAW,
         description="媒体坐标按哪条轨算（两轨各自独立切段，媒体轴不同尺）",
     ),
     run_id: Optional[int] = Query(default=None, description="锁定哪个 run；缺省 = 该 step 最新可见 run"),
@@ -200,7 +192,7 @@ async def get_task_timeline(
     run = resolve_run(task_id, step_id, run_id)
     empty_timeline = hls.build_timeline(
         hls.TrackMeta(
-            track=track,  # type: ignore[arg-type]
+            track=track,
             segments=(),
             wall_start_ms=None,
             wall_end_ms=None,
@@ -267,7 +259,7 @@ async def get_task_timeline(
         "task_id": task_id,
         "step_id": step_id,
         "run_id": run.run_id if run is not None else None,
-        "track": track,
+        "track": track.value,
         # 墙钟：双轨并集的跨度（含断流空洞）
         "start_ms": start_ms,
         "end_ms": end_ms,

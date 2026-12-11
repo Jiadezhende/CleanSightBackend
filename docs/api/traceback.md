@@ -32,7 +32,7 @@
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |------|------|------|------|------|
 | `step_id` | int | **是** | — | 洗消步骤 id，仅回放该 step；缺失 → 422 |
-| `track` | string | 否 | processed | `raw` \| `processed`；其它值 → 422 |
+| `track` | string | 否 | processed | `raw` \| `processed`；入口转换为轨道枚举，其它值 → 422 |
 | `run_id` | int | 否 | 最新可见 run | 锁定回放哪个 run |
 
 ### 响应 `200`

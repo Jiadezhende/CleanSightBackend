@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from app.storage.hls import Track
 from app.daemons.cleanup.worker import CleanupWorker
 from app.storage.utils import fs as _fs
 
@@ -148,7 +149,7 @@ def test_real_run_layout_is_covered(tmp_storage):
     from app.storage.hls import _layout
 
     run = runs.allocate(11, 6)
-    seg = _layout.segment_path(run, "raw", 1700000000000, create=True)
+    seg = _layout.segment_path(run, Track.RAW, 1700000000000, create=True)
     seg.write_bytes(b"fake")
     step_dir = tmp_storage / "11" / "6"
     assert seg.parent.parent.parent == step_dir

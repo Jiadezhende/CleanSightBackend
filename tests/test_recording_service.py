@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 import factories
+from app.storage.hls import Track
 from app.types.run import RunIdentity
 from app.services.session.topics import DETECTIONS, PROCESSED, RAW
 from app.services.recording import service as recording_service_module
@@ -40,11 +41,11 @@ class _FakeFrameChannel:
         self._track = track
 
     def take(self, n):
-        segs = getattr(self._cq, f"{self._track}_segments")
+        segs = getattr(self._cq, f"{self._track.value}_segments")
         return segs.pop(0) if segs else None
 
     def drain(self, until_ts=None):
-        attr = f"{self._track}_residual"
+        attr = f"{self._track.value}_residual"
         left, out = _split_at_fence(getattr(self._cq, attr), until_ts)
         setattr(self._cq, attr, left)
         return out
@@ -77,8 +78,8 @@ class FakeCQ:
         self.processed_residual = []    # PROCESSED.drain 按栅栏取走
         self.detections = []            # DETECTIONS.drain 一次性取走
         self._channels = {
-            RAW: _FakeFrameChannel(self, "raw"),
-            PROCESSED: _FakeFrameChannel(self, "processed"),
+            RAW: _FakeFrameChannel(self, Track.RAW),
+            PROCESSED: _FakeFrameChannel(self, Track.PROCESSED),
             DETECTIONS: _FakeDetectionsChannel(self),
         }
 
@@ -117,6 +118,7 @@ class FakeClients:
 
 
 class FakeHls:
+    Track = Track
     """记录 `insert_segment` 的调用序与写到了哪个 run。"""
 
     def __init__(self):
@@ -216,7 +218,7 @@ class TestRunIsolation:
         cq = FakeCQ(1, 2, run_id=5)
         svc = _service(FakeClients({1: cq}))
 
-        assert svc.submit_segment(cq, "raw", _frames()) is True
+        assert svc.submit_segment(cq, Track.RAW, _frames()) is True
 
         assert fake_hls.runs == [cq.run]
         assert svc._hls_queue.labels == ["seg:1/2/5/raw@1700000"]
@@ -227,8 +229,8 @@ class TestRunIsolation:
         new = FakeCQ(1, 2, run_id=6, name="B")
         svc = _service(FakeClients({1: new}))
 
-        svc.submit_segment(old, "raw", _frames())
-        svc.submit_segment(new, "raw", _frames(start=1800.0))
+        svc.submit_segment(old, Track.RAW, _frames())
+        svc.submit_segment(new, Track.RAW, _frames(start=1800.0))
 
         assert fake_hls.runs == [old.run, new.run]
 
@@ -237,9 +239,9 @@ class TestRunIsolation:
         cq = FakeCQ(1, 2)
         svc = _service(FakeClients({}))
 
-        svc.submit_segment(cq, "raw", _frames())
+        svc.submit_segment(cq, Track.RAW, _frames())
 
-        assert fake_hls.inserts == [("insert", 1, 2, "raw", 3)]
+        assert fake_hls.inserts == [("insert", 1, 2, Track.RAW, 3)]
 
 
 # ---------------------------------------------------------------------------
@@ -250,24 +252,24 @@ class TestRunIsolation:
 class TestSubmitRejections:
     def test_queue_not_started(self, fake_hls):
         svc = RecordingService(config=RecordingConfig(), sessions=FakeClients({}))
-        assert svc.submit_segment(FakeCQ(), "raw", _frames()) is False
+        assert svc.submit_segment(FakeCQ(), Track.RAW, _frames()) is False
         assert fake_hls.calls == []
 
     def test_empty_frames_never_reach_the_queue(self, fake_hls):
         """空段在 storage 层是 ValueError —— 在入口拦掉，别让它变成队列里的 error log。"""
         svc = _service(FakeClients({}))
-        assert svc.submit_segment(FakeCQ(), "raw", []) is False
+        assert svc.submit_segment(FakeCQ(), Track.RAW, []) is False
         assert svc._hls_queue.labels == []
 
     def test_cq_without_run(self, fake_hls):
         svc = _service(FakeClients({}))
         cq = FakeCQ(bound=False)
-        assert svc.submit_segment(cq, "raw", _frames()) is False
+        assert svc.submit_segment(cq, Track.RAW, _frames()) is False
         assert svc._hls_queue.labels == []
 
     def test_full_queue_returns_false_and_writes_nothing(self, fake_hls):
         svc = _service(FakeClients({}), accept=False)
-        assert svc.submit_segment(FakeCQ(), "raw", _frames()) is False
+        assert svc.submit_segment(FakeCQ(), Track.RAW, _frames()) is False
         assert fake_hls.calls == []
 
 
@@ -307,7 +309,7 @@ def _budget_service(queue) -> RecordingService:
 class TestHlsByteBudget:
     def test_segment_over_budget_is_rejected(self, fake_hls):
         svc = _budget_service(InlineQueue())
-        assert svc.submit_segment(FakeCQ(), "raw", _big_frames(3)) is False
+        assert svc.submit_segment(FakeCQ(), Track.RAW, _big_frames(3)) is False
         assert fake_hls.calls == []
         assert svc._hls_inflight_bytes == 0
 
@@ -316,16 +318,16 @@ class TestHlsByteBudget:
         svc = _budget_service(q)
         cq = FakeCQ()
 
-        assert svc.submit_segment(cq, "raw", _big_frames(2)) is True
-        assert svc.submit_segment(cq, "raw", _big_frames(1, start=1800.0)) is False   # 预算已占满
+        assert svc.submit_segment(cq, Track.RAW, _big_frames(2)) is True
+        assert svc.submit_segment(cq, Track.RAW, _big_frames(1, start=1800.0)) is False   # 预算已占满
 
         q.run_all()                                   # 转码恢复，写完归还字节
         assert svc._hls_inflight_bytes == 0
-        assert svc.submit_segment(cq, "raw", _big_frames(2, start=1900.0)) is True
+        assert svc.submit_segment(cq, Track.RAW, _big_frames(2, start=1900.0)) is True
 
     def test_bytes_released_when_queue_refuses(self, fake_hls):
         svc = _budget_service(InlineQueue(accept=False))
-        assert svc.submit_segment(FakeCQ(), "raw", _big_frames(2)) is False
+        assert svc.submit_segment(FakeCQ(), Track.RAW, _big_frames(2)) is False
         assert svc._hls_inflight_bytes == 0
 
     def test_bytes_released_when_write_fails(self, fake_hls, monkeypatch):
@@ -334,7 +336,7 @@ class TestHlsByteBudget:
         monkeypatch.setattr(fake_hls, "insert_segment", boom)
         q = HoldQueue()
         svc = _budget_service(q)
-        svc.submit_segment(FakeCQ(), "raw", _big_frames(2))
+        svc.submit_segment(FakeCQ(), Track.RAW, _big_frames(2))
 
         with pytest.raises(FileNotFoundError):
             q.run_all()
@@ -357,11 +359,11 @@ class TestFlushResidual:
         svc.flush_residual(cq)
 
         assert fake_hls.inserts == [
-            ("insert", 1, 2, "raw", 2),
-            ("insert", 1, 2, "raw", 2),
-            ("insert", 1, 2, "raw", 1),          # 最后一截不足一段也要落
-            ("insert", 1, 2, "processed", 2),
-            ("insert", 1, 2, "processed", 1),
+            ("insert", 1, 2, Track.RAW, 2),
+            ("insert", 1, 2, Track.RAW, 2),
+            ("insert", 1, 2, Track.RAW, 1),          # 最后一截不足一段也要落
+            ("insert", 1, 2, Track.PROCESSED, 2),
+            ("insert", 1, 2, Track.PROCESSED, 1),
         ]
 
     def test_empty_residual_submits_nothing(self, fake_hls):
@@ -406,8 +408,8 @@ class TestFlushResidual:
         svc.flush_residual(cq, until_ts=before[-1].timestamp)
 
         assert fake_hls.inserts == [
-            ("insert", 1, 2, "raw", 3),
-            ("insert", 1, 2, "processed", 3),
+            ("insert", 1, 2, Track.RAW, 3),
+            ("insert", 1, 2, Track.PROCESSED, 3),
         ]
         assert cq.raw_residual == after, "重连后的帧必须留在队列里，等 sweeper 照常拉整段"
 
@@ -428,9 +430,9 @@ class TestCollectFrom:
         svc.collect_from(cq)
 
         assert fake_hls.inserts == [
-            ("insert", 1, 2, "raw", 3),
-            ("insert", 1, 2, "raw", 3),
-            ("insert", 1, 2, "processed", 2),
+            ("insert", 1, 2, Track.RAW, 3),
+            ("insert", 1, 2, Track.RAW, 3),
+            ("insert", 1, 2, Track.PROCESSED, 2),
         ]
 
     def test_cq_without_run_keeps_its_frames_buffered(self, fake_hls):
@@ -452,7 +454,7 @@ class TestCollectFrom:
 
         svc.collect_from(cq)
 
-        assert fake_hls.inserts == [("insert", 1, 2, "raw", 10)]
+        assert fake_hls.inserts == [("insert", 1, 2, Track.RAW, 10)]
         assert len(cq.raw_residual) == 4, "残帧照旧留在缓冲里等攒满"
 
 
@@ -638,11 +640,11 @@ class TestLifecycle:
         svc = live_service(FakeClients({1: cq}))
         svc.start()
         try:
-            assert svc.submit_segment(cq, "raw", _frames()) is True
+            assert svc.submit_segment(cq, Track.RAW, _frames()) is True
         finally:
             svc.stop(timeout=5.0)
 
-        assert fake_hls.inserts == [("insert", 1, 2, "raw", 3)]
+        assert fake_hls.inserts == [("insert", 1, 2, Track.RAW, 3)]
 
 
 class TestDetectionEndToEnd:
@@ -692,8 +694,8 @@ class TestEndToEnd:
 
         svc.start()
         try:
-            svc.submit_segment(cq, "raw", big)
-            svc.submit_segment(cq, "raw", later)
+            svc.submit_segment(cq, Track.RAW, big)
+            svc.submit_segment(cq, Track.RAW, later)
         finally:
             svc.stop(timeout=30.0)
 
@@ -703,5 +705,5 @@ class TestEndToEnd:
             "raw_segment_1700000.mp4",
             "raw_segment_1800000.mp4",
         ]
-        playlist = _layout.segment_index_path(cq.run, "raw").read_text(encoding="utf-8")
+        playlist = _layout.segment_index_path(cq.run, Track.RAW).read_text(encoding="utf-8")
         assert playlist.count("duration_ms") == 2

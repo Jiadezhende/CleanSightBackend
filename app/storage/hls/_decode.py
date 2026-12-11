@@ -1,6 +1,6 @@
 """段 fMP4 → 内存 `Frame` —— `_encode` 的读向对称件。
 
-    meta = hls.query_track(run, "raw")                  # 交 run，拿轨道快照
+    meta = hls.query_track(run, hls.Track.RAW)                  # 交 run，拿轨道快照
     list(hls.iter_frames(run, width=W, height=H))       # 按墙钟区间流式取帧
 
 **帧带的是墙钟 ts，不是媒体轴时刻**（媒体轴被 EXTINF/tfdt 压紧过，段间断流在那条轴上不
@@ -44,10 +44,12 @@ import numpy as np
 from app.types.frame import Frame
 from app.types.run import RunIdentity
 
+from .types import Track
+
 from . import _idx, _layout, _read
 
 # 本模块唯一服务的轨道。见模块 docstring 的「只服务 raw 轨」。
-_RAW_TRACK = "raw"
+_RAW_TRACK = Track.RAW
 
 # 单段解码的 ffmpeg 预算：max(下限, 帧数 × 单位)。实测整段 150 帧解码 73 ms，此处余量约
 # 400×——它只用于兜「坏盘/网络盘上永久阻塞」，不是性能阈值。
@@ -62,7 +64,7 @@ class SidecarMissing(Exception):
     """缺该段 sidecar（或文件为空），无法把像素还原到原始采集时间。"""
 
 
-def _require_raw(track: str) -> None:
+def _require_raw(track: Track) -> None:
     """非 raw 轨一律拒绝，并把理由写进消息——它不是"暂不支持"，是不该问。"""
     if track != _RAW_TRACK:
         raise ValueError(
@@ -86,7 +88,7 @@ def _read_exact(stream, buf: bytearray) -> bool:
 
 def _build_cmd(
     run: RunIdentity,
-    track: str,
+    track: Track,
     start_ms: int,
     start: int,
     end: int,
@@ -116,7 +118,7 @@ def _build_cmd(
 
 
 def _decode_failure(
-    track: str,
+    track: Track,
     start_ms: int,
     k: int,
     k_start: int,
@@ -142,7 +144,7 @@ def _decode_failure(
 
 def _run_ffmpeg(
     run: RunIdentity,
-    track: str,
+    track: Track,
     start_ms: int,
     sidecar: np.ndarray,
     k_start: int,
@@ -200,7 +202,7 @@ def _run_ffmpeg(
 
 def read_segment(
     run: RunIdentity,
-    track: str,
+    track: Track,
     start_ms: int,
     *,
     width: int,
@@ -237,12 +239,12 @@ def read_segment(
     sidecar_path = _layout.sidecar_path(run, track, start_ms)
     if not sidecar_path.is_file():
         raise SidecarMissing(
-            f"Sidecar is missing for {track} segment {start_ms} of {run}: {sidecar_path}"
+            f"Sidecar is missing for {track.value} segment {start_ms} of {run}: {sidecar_path}"
         )
     sidecar = _idx.read(sidecar_path)
     if len(sidecar) == 0:
         raise SidecarMissing(
-            f"Sidecar is empty for {track} segment {start_ms} of {run}: {sidecar_path}"
+            f"Sidecar is empty for {track.value} segment {start_ms} of {run}: {sidecar_path}"
         )
 
     # searchsorted 的返回天然自洽：k_start ∈ [0, len]、k_end ∈ [-1, len-1]，空区间

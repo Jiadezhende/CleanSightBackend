@@ -11,9 +11,9 @@ from typing import List, Optional, Sequence
 
 from app.types.run import RunIdentity
 
-from . import _layout, _segment_index, _timeline, _vod
+from . import _layout, _segment_index, _timeline, _m3u8
 from ._segment_index import SegmentIndexCorrupt
-from .types import SegmentMeta, TrackMeta, UriEncoder
+from .types import Track, SegmentMeta, TrackMeta, InitUriEncoder, SegmentUriEncoder
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +30,8 @@ class InitMissing(Exception):
     """缺该轨 init 段：fMP4 fragment 没有 codec init，无法解码 / 导出。"""
 
 
-def query_track(run: RunIdentity, track: str) -> TrackMeta:
+def query_track(run: RunIdentity, track: Track) -> TrackMeta:
     """读取一次已发布段索引并计算轨道摘要；缺索引返回空轨，坏索引抛错。"""
-    _layout.require_track(track)
     segments = _segment_index.read(_layout.segment_index_path(run, track))
     for previous, current in zip(segments, segments[1:]):
         if current.start_ms < previous.start_ms:
@@ -53,7 +52,7 @@ def query_track(run: RunIdentity, track: str) -> TrackMeta:
         gap_total_ms = 0
 
     return TrackMeta(
-        track=track,  # type: ignore[arg-type]
+        track=track,
         segments=segments,
         wall_start_ms=wall_start_ms,
         wall_end_ms=wall_end_ms,
@@ -64,40 +63,25 @@ def query_track(run: RunIdentity, track: str) -> TrackMeta:
 
 def build_playlist(
     run: RunIdentity,
-    track: str,
+    track: Track,
     *,
-    uri_encoder: UriEncoder,
+    init_uri_encoder: InitUriEncoder,
+    segment_uri_encoder: SegmentUriEncoder,
 ) -> str:
-    """构造浏览器回放的 VOD 清单文本；URI 由上游 `uri_encoder` 决定。
-
-    内部只读一次段索引形成快照，再遍历已发布段；`uri_encoder(run, track, None)` 取 init URI，
-    `uri_encoder(run, track, start_ms)` 取段 URI。领域不解释 token、不决定 HTTP 路由、不
-    自行解析 run；回调异常原样上抛，不输出部分清单。
-
-    Raises:
-        NoSegments: 该轨没有已发布段。
-        InitMissing: 缺该轨 init 段。
-        ValueError: track 非法，或编码器返回的 URI 含控制字符 / 空值。
-        SegmentIndexCorrupt: 段索引损坏。
-    """
+    """读一次段索引并构造带 PDT 的 VOD；两类 URI 编码器由调用方显式提供。"""
     snapshot = query_track(run, track)
     if not snapshot.segments:
-        raise NoSegments(f"No {track} segments for {run}")
+        raise NoSegments(f"No {track.value} segments for {run}")
     query_init(run, track)
-
-    init_uri = uri_encoder(run, track, None)
-    entries = [
-        _vod.VodEntry(
-            uri=uri_encoder(run, track, row.start_ms),
-            duration_s=row.duration_ms / 1000,
-            wall_ms=row.start_ms,
-        )
-        for row in snapshot.segments
-    ]
-    return _vod.render_vod(entries, init_uri=init_uri)
+    return _m3u8.render(
+        run, track, snapshot.segments,
+        init_uri_encoder=init_uri_encoder,
+        segment_uri_encoder=segment_uri_encoder,
+        include_program_date_time=True,
+    )
 
 
-def query_segment(run: RunIdentity, track: str, start_ms: int) -> Path:
+def query_segment(run: RunIdentity, track: Track, start_ms: int) -> Path:
     """按受控身份定位一个**已发布且文件存在**的段路径。
 
     先确认 `start_ms` 属于段索引里的已发布段，再检查文件；不接收用户文件路径，不替代上游
@@ -111,18 +95,18 @@ def query_segment(run: RunIdentity, track: str, start_ms: int) -> Path:
     snapshot = query_track(run, track)
     if not any(row.start_ms == start_ms for row in snapshot.segments):
         raise SegmentMissing(
-            f"Segment {start_ms} is not registered in the {track} segment index for {run}"
+            f"Segment {start_ms} is not registered in the {track.value} segment index for {run}"
         )
     path = _layout.segment_path(run, track, start_ms)
     if not path.is_file():
         raise SegmentMissing(
-            f"Segment {start_ms} is registered in the {track} segment index for {run} "
+            f"Segment {start_ms} is registered in the {track.value} segment index for {run} "
             f"but missing on disk"
         )
     return path
 
 
-def query_init(run: RunIdentity, track: str) -> Path:
+def query_init(run: RunIdentity, track: Track) -> Path:
     """该轨 init 段的**已校验存在**路径。缺文件抛 `InitMissing`。
 
     判据是 `is_file()` 而不是 `exists()`：同名目录、悬空链接都不算 init。
@@ -134,7 +118,7 @@ def query_init(run: RunIdentity, track: str) -> Path:
     path = _layout.init_path(run, track)
     if not path.is_file():
         raise InitMissing(
-            f"The {track} track's init segment is missing for task {run.task_id} "
+            f"The {track.value} track's init segment is missing for task {run.task_id} "
             f"step {run.step_id}. The first segment is still transcoding; it is not "
             "available yet."
         )

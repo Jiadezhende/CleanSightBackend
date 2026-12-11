@@ -14,7 +14,7 @@
 - **secret**：取自 `settings.media_token_secret`；**未配置**则进程启动时生成随机临时密钥并告警一次——此时**服务重启会让所有已签发 token 立即失效**（属预期行为，生产须配 `CLEANSIGHT_MEDIA_TOKEN_SECRET`）。
 - 服务端**无 token 黑名单**：一旦签发，在 TTL 内且 secret 未变就一直有效，无法主动吊销。
 
-**路径不可能越界**：token 里没有任何文件名字符串，只有身份值（`track` / `ts_ms`）。路径由服务端按落盘结构重建，`track` 再经 `raw` / `processed` 白名单校验，非法即 **400**（不是 404，见错误表）。
+**路径不可能越界**：token 里没有任何文件名字符串，只有身份值（`track` / `ts_ms`）。路径由服务端按落盘结构重建，`track` 在媒体入口转换为 `raw` / `processed` 轨道枚举，非法即 **400**（不是 404，见错误表）。
 
 `/media` 在 Gateway 走**绕过档**（完全跳过限流与反扫描，仍查 IP 白名单与封禁）——段请求自带 HMAC token，验不过即 403，无可枚举面。见 [README › Gateway](README.md)。
 

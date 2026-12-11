@@ -1,9 +1,11 @@
 """step_exporter.export_track: output path handoff and error mapping."""
+
 import inspect
 from pathlib import Path
 
 import pytest
 
+from app.storage.hls import Track
 from app.services.lab import step_exporter as exporter_module
 from app.services.lab.step_exporter import (
     StepExportError,
@@ -26,7 +28,7 @@ TS1 = TS0 + 10_000
 # ---------------------------------------------------------------------------
 
 
-def _make_step(segs_ts_ms, *, track: str = "raw", with_init: bool = True) -> Path:
+def _make_step(segs_ts_ms, *, track: Track = Track.RAW, with_init: bool = True) -> Path:
     """在该 step 的 run 下造一组已登记的段 + init，返回域目录。"""
     items = [(ts, 10.0) for ts in segs_ts_ms]
     return seed_hls_segments(
@@ -62,20 +64,20 @@ class TestHandoff:
         out = tmp_storage / "job" / "output.mp4"
         out.parent.mkdir()
 
-        res = export_track(make_run(TASK_ID, STEP_ID), "raw", output_path=out)
+        res = export_track(make_run(TASK_ID, STEP_ID), Track.RAW, output_path=out)
 
         assert res.output_path == out
         assert seen["output_path"] == out
         assert seen["run"] == make_run(TASK_ID, STEP_ID)
-        assert seen["track"] == "raw"
+        assert seen["track"] == Track.RAW
 
     def test_processed_track_is_passed_through(self, tmp_storage, monkeypatch):
-        _make_step([TS0], track="processed")
+        _make_step([TS0], track=Track.PROCESSED)
         seen = _fake_export(monkeypatch)
 
-        export_track(make_run(TASK_ID, STEP_ID), "processed", output_path=tmp_storage / "out.mp4")
+        export_track(make_run(TASK_ID, STEP_ID), Track.PROCESSED, output_path=tmp_storage / "out.mp4")
 
-        assert seen["track"] == "processed"
+        assert seen["track"] == Track.PROCESSED
 
     def test_no_execution_configuration_crosses_the_boundary(self):
         """ffmpeg 路径 / 超时 / 临时根都不出现在本模块的参数里。"""
@@ -106,7 +108,7 @@ class TestErrorMapping:
         _fake_export(monkeypatch, error=domain_error)
 
         with pytest.raises(expected) as ei:
-            export_track(make_run(TASK_ID, STEP_ID), "raw", output_path=tmp_storage / "out.mp4")
+            export_track(make_run(TASK_ID, STEP_ID), Track.RAW, output_path=tmp_storage / "out.mp4")
         assert str(ei.value) == str(domain_error)
 
     def test_no_segments_propagates_from_the_real_exporter(self, tmp_storage):
@@ -114,24 +116,24 @@ class TestErrorMapping:
         _make_step([], with_init=False)
 
         with pytest.raises(StepExportNoSegments, match="No raw segments"):
-            export_track(make_run(TASK_ID, STEP_ID), "raw", output_path=tmp_storage / "out.mp4")
+            export_track(make_run(TASK_ID, STEP_ID), Track.RAW, output_path=tmp_storage / "out.mp4")
 
     def test_missing_init_propagates_from_the_real_exporter(self, tmp_storage):
         _make_step([TS0], with_init=False)
 
         with pytest.raises(StepExportInitMissing, match="raw track's init segment is missing"):
-            export_track(make_run(TASK_ID, STEP_ID), "raw", output_path=tmp_storage / "out.mp4")
+            export_track(make_run(TASK_ID, STEP_ID), Track.RAW, output_path=tmp_storage / "out.mp4")
 
     def test_in_flight_segments_are_not_exported(self, tmp_storage):
         """盘上有段文件但清单没条目 = 不是段：全在途即无可导出（HLS 的清单唯一真源）。"""
         run = make_run(TASK_ID, STEP_ID)
         for ts in (TS0, TS1):
-            _layout.segment_path(run, "raw", ts, create=True).write_bytes(b"fake")
-        _layout.init_path(run, "raw").write_bytes(b"fake-init")
-        _layout.segment_index_path(run, "raw").write_text("", encoding="utf-8")
+            _layout.segment_path(run, Track.RAW, ts, create=True).write_bytes(b"fake")
+        _layout.init_path(run, Track.RAW).write_bytes(b"fake-init")
+        _layout.segment_index_path(run, Track.RAW).write_text("", encoding="utf-8")
 
         with pytest.raises(StepExportNoSegments, match="No raw segments"):
-            export_track(run, "raw", output_path=tmp_storage / "out.mp4")
+            export_track(run, Track.RAW, output_path=tmp_storage / "out.mp4")
 
     def test_errors_are_all_step_export_errors(self):
         for exc in (StepExportNoSegments, StepExportInitMissing):

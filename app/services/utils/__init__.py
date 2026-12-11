@@ -31,7 +31,7 @@ review 都只会看到「一个工具包」。那比三份重复实现更坏—�
     metrics.py          Prometheus 指标
 
 媒体产物相关的格式与断流判据**不在本包**：VOD 清单文本、断流阈值与判定都归
-`app/storage/hls`（`_vod` / `_timeline`），那是"录制媒体"这一个域的领域知识，只服务它的
+`app/storage/hls`（`_m3u8` / `_timeline`），那是"录制媒体"这一个域的领域知识，只服务它的
 消费方。
 
 本包是**标记型** `__init__.py`（规范 §3）：纯 docstring、零 re-export，消费方走深路径。

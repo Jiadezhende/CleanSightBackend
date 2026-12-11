@@ -17,15 +17,15 @@ class StepExportNoSegments(StepExportError):
 
 
 class StepExportInitMissing(StepExportError):
-    """step 目录缺 `{track}_init.mp4`，fMP4 fragment 无法解码，路由映射 503。"""
+    """step 目录缺 `{track.value}_init.mp4`，fMP4 fragment 无法解码，路由映射 503。"""
 
 
-def export_track(run: RunIdentity, track: str, *, output_path: Path) -> hls.ExportResult:
+def export_track(run: RunIdentity, track: hls.Track, *, output_path: Path) -> hls.ExportResult:
     """纯 remux 该 run 该轨的全部落盘段；输出位置与产物使用权由调用方负责。
 
     Raises:
         StepExportNoSegments: 无段 / 段全在途
-        StepExportInitMissing: 缺 `{track}_init.mp4`
+        StepExportInitMissing: 缺 `{track.value}_init.mp4`
         StepExportError: 缺段 / ffmpeg 失败 / 超时 / 目标已存在
     """
     try:

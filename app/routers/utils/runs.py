@@ -33,7 +33,7 @@ from .media_token import MediaTokenPayload
 class WallSpan:
     """一个 run 若干轨的已发布段在墙钟上的并集跨度（应用层组装，不进出域）。"""
 
-    tracks: Tuple[str, ...]   # 有段的那些轨，保持入参顺序
+    tracks: Tuple[hls.Track, ...]   # 有段的那些轨，保持入参顺序
     start_ms: int             # 最早段起点
     last_start_ms: int        # 最晚段起点
     end_ms: int               # 最晚段尾（起点 + 清单时长）
@@ -77,7 +77,7 @@ def wall_span(metas: Sequence[hls.TrackMeta]) -> Optional[WallSpan]:
 
 
 def query_wall_span(
-    run: RunIdentity, tracks: Sequence[str] = hls.TRACKS,
+    run: RunIdentity, tracks: Sequence[hls.Track] = hls.TRACKS,
 ) -> Optional[WallSpan]:
     """分别查询 `tracks` 各轨后合并墙钟跨度；全都没段返回 `None`。"""
     return wall_span([hls.query_track(run, track) for track in tracks])
@@ -104,22 +104,22 @@ def no_run(task_id: int, step_id: int) -> NotFoundError:
 
 
 def resolve_timeline(
-    task_id: int, step_id: int, run_id: Optional[int], track: str
+    task_id: int, step_id: int, run_id: Optional[int], track: hls.Track
 ) -> Tuple[RunIdentity, hls.MediaTimeline]:
     """`resolve_run` + 该轨轨道快照展开的媒体轴；无可见 run 或该轨无段 → 404（Segments）。"""
     run = resolve_run(task_id, step_id, run_id)
     if run is None:
         raise NotFoundError(
-            f"No {track} segments for task {task_id} step {step_id}",
+            f"No {track.value} segments for task {task_id} step {step_id}",
             resource_type="Segments",
-            resource_id=f"task={task_id},step={step_id},track={track}",
+            resource_id=f"task={task_id},step={step_id},track={track.value}",
         )
     meta = hls.query_track(run, track)
     if not meta.segments:
         raise NotFoundError(
-            f"No {track} segments for task {task_id} step {step_id}",
+            f"No {track.value} segments for task {task_id} step {step_id}",
             resource_type="Segments",
-            resource_id=f"task={task_id},step={step_id},track={track}",
+            resource_id=f"task={task_id},step={step_id},track={track.value}",
         )
     return run, hls.build_timeline(meta)
 

@@ -89,7 +89,7 @@ BUDGET = {
     "app.storage.hls._layout":  (set(), 0.40),   # stdlib only
     "app.storage.hls._segment_index": (set(), 0.40),   # stdlib + .types
     # 读侧组合动作（严格清单快照 / 轨道元信息 / 回放清单 / 媒体定位）与资源模型。两者的源码
-    # 都是 stdlib-only（`_read` 只组合 `_layout` + `_segment_index` + `_timeline` + `_vod`；`types` 是
+    # 都是 stdlib-only（`_read` 只组合 `_layout` + `_segment_index` + `_timeline` + `_m3u8`；`types` 是
     # 子包的底、不 import 同包任何模块），但**本门禁验不到这一点** —— 见上方 BUDGET 开头的 ⚠ 段。
     "app.storage.hls._read":    (set(), 0.40),
     "app.storage.hls.types":    (set(), 0.40),
@@ -99,7 +99,7 @@ BUDGET = {
     # `app.settings` 只在 `_ffmpeg_bin()` 函数体内读——挪到模块级会让 facade 导入即实例化配置。
     "app.storage.hls._export":  (set(), 0.40),   # stdlib + `.types`（ffmpeg 是运行时依赖，D5）
     # VOD 清单文本：stdlib only（math / datetime / typing）
-    "app.storage.hls._vod":     (set(), 0.40),
+    "app.storage.hls._m3u8":     (set(), 0.40),
     # 服务层工具包。标记型 __init__（零 re-export），故这条盯的只是它自己；每个成员模块
     # 另行登记，由 test_layer_package_modules_are_all_budgeted 强制。
     # 平台 DB 只读层。包根标记型；其余三条都经 `database` 拉起 sqlalchemy + psycopg2 + settings

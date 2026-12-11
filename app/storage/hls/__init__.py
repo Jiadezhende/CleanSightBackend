@@ -37,7 +37,8 @@ from .types import (
     SegmentMeta,
     Track,
     TrackMeta,
-    UriEncoder,
+    InitUriEncoder,
+    SegmentUriEncoder,
 )
 
 __all__ = [
@@ -62,7 +63,8 @@ __all__ = [
     "TRACKS",
     "Track",
     "TrackMeta",
-    "UriEncoder",
+    "InitUriEncoder",
+    "SegmentUriEncoder",
     "build_playlist",
     "build_timeline",
     "export_clip",

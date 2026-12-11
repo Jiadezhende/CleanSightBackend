@@ -46,6 +46,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from app.types.frame import Frame
 from app.settings import settings
 from app.storage import hls, runs
+from app.storage.hls import Track
 from app.storage.hls import _decode, _layout
 
 # ---------------------------------------------------------------------------
@@ -97,7 +98,7 @@ def ts_of(gid: int) -> float:
 
 def hls_dir(task_id: int) -> Path:
     """本测试的落盘目录 —— 该 step 最新可见 run 的 `hls/`。"""
-    return _layout.init_path(runs.query(task_id, STEP_ID), "raw").parent
+    return _layout.init_path(runs.query(task_id, STEP_ID), Track.RAW).parent
 
 
 def seed(task_id: int) -> None:
@@ -110,7 +111,7 @@ def seed(task_id: int) -> None:
     for s in range(N_SEG):
         gids = range(s * FRAMES_PER_SEG, (s + 1) * FRAMES_PER_SEG)
         hls.insert_segment(
-            run, "raw",
+            run, Track.RAW,
             [Frame(timestamp=ts_of(g), frame=make_frame(g)) for g in gids],
         )
     dt = time.perf_counter() - t0
@@ -214,7 +215,7 @@ def build_checks(task_id: int) -> List[Tuple[str, Callable[[], str]]]:
         「这条路不通」必须与「这段没数据」分得开，故是 ValueError 而非空迭代器。"""
         try:
             _decode.read_segment(
-                run, "processed", _layout.ts_to_ms(ts_of(0)), width=W, height=H,
+                run, Track.PROCESSED, _layout.ts_to_ms(ts_of(0)), width=W, height=H,
             )
         except ValueError:
             return "processed 轨直接 ValueError，不静默返回空"

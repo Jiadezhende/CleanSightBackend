@@ -17,7 +17,7 @@ from app.types.run import RunIdentity
 from .types import ClipRange
 
 # 送标只吃 raw：processed 是渲染结果，标注要的是原始画面。
-RAW_TRACK = "raw"
+RAW_TRACK = hls.Track.RAW
 
 
 class ClipBuildError(Exception):

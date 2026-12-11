@@ -198,7 +198,7 @@ def _list_raw_runs(task_id: int) -> List[RunIdentity]:
     """
     return [
         run for run in runs.query_latest_by_step(task_id)
-        if hls.query_track(run, "raw").segments
+        if hls.query_track(run, hls.Track.RAW).segments
     ]
 
 
@@ -237,7 +237,7 @@ def _storage_task_to_item(task_id: int, raw_runs: List[RunIdentity]) -> LabTaskI
     - source_ip=None, status="unknown", step_id/current_step 留空（不推断）
     - start_time = 各 raw 轨首段起点的最小值；updated_time = 各 raw 轨**段尾**的最大值（ms）
     """
-    metas = [hls.query_track(run, "raw") for run in raw_runs]
+    metas = [hls.query_track(run, hls.Track.RAW) for run in raw_runs]
     present = [meta for meta in metas if meta.segments]
 
     return LabTaskItem(
@@ -350,14 +350,14 @@ class LabelProbsRequest(BaseModel):
     task_id: int
     step_id: int
     run_id: Optional[int] = None  # 锁定哪个 run；缺省 = 该 step 最新可见 run
-    track: Literal["raw", "processed"] = "raw"
+    track: hls.Track = hls.Track.RAW
 
 
 class LabelProbsResponse(BaseModel):
     task_id: int
     step_id: int
     run_id: int
-    track: str
+    track: hls.Track
     media_duration_ms: int
     labels: List[str]
     media_ms: List[int]  # [T]
@@ -414,7 +414,7 @@ async def submit_clips(req: LabSubmitRequest) -> LabSubmitResponse:
 
     # ---- 段存在性（404）----
     run = resolve_run(req.task_id, req.step_id, req.run_id)
-    if run is None or not hls.query_track(run, "raw").segments:
+    if run is None or not hls.query_track(run, hls.Track.RAW).segments:
         raise NotFoundError(
             f"No raw segments for task_id={req.task_id}, step_id={req.step_id}",
             resource_type="Segments",
@@ -455,9 +455,8 @@ async def submit_clips(req: LabSubmitRequest) -> LabSubmitResponse:
 async def download_step_video(
     task_id: int = Query(..., description="任务 id"),
     step_id: int = Query(..., description="洗消步骤 id"),
-    track: str = Query(
-        default="processed",
-        pattern="^(raw|processed)$",
+    track: hls.Track = Query(
+        default=hls.Track.PROCESSED,
         description="processed=带检测框，raw=原始画面",
     ),
     run_id: Optional[int] = Query(None, description="锁定哪个 run；缺省 = 该 step 最新可见 run"),
@@ -475,9 +474,9 @@ async def download_step_video(
     run = resolve_run(task_id, step_id, run_id)
     if run is None:
         raise NotFoundError(
-            f"No {track} segments for task_id={task_id}, step_id={step_id}",
+            f"No {track.value} segments for task_id={task_id}, step_id={step_id}",
             resource_type="Segments",
-            resource_id=f"task={task_id},step={step_id},track={track}",
+            resource_id=f"task={task_id},step={step_id},track={track.value}",
         )
     try:
         # ffmpeg 是阻塞调用，扔线程池（与 /submit 同样式）
@@ -486,7 +485,7 @@ async def download_step_video(
         raise NotFoundError(
             str(e),
             resource_type="Segments",
-            resource_id=f"task={task_id},step={step_id},track={track}",
+            resource_id=f"task={task_id},step={step_id},track={track.value}",
         ) from e
     except StepExportInitMissing as e:
         # 与 /traceback/task/{id}/playlist.m3u8 同码同措辞：该 step 不可用，服务端无法自愈
@@ -505,7 +504,7 @@ async def download_step_video(
         return ExportFileResponse(
             download,
             media_type="video/mp4",
-            filename=f"task{task_id}_step{step_id}_{track}.mp4",
+            filename=f"task{task_id}_step{step_id}_{track.value}.mp4",
         )
     except BaseException:
         download.job.close()

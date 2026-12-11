@@ -1,6 +1,6 @@
 """媒体轴：一条轨的段序列展开成可定位的时间轴，以及墙钟↔媒体的双向换算。
 
-    meta = hls.query_track(run, "raw")       # 读段索引形成的快照（`_read.py`）
+    meta = hls.query_track(run, hls.Track.RAW)       # 读段索引形成的快照（`_read.py`）
     tl = hls.build_timeline(meta)            # 纯计算，不碰盘
     tl.wall_ms_at(12_345)                    # 媒体刻度 → 绝对墙钟
     tl.media_ms_at(ts_ms)                    # 绝对墙钟 → 媒体刻度（告警标记落点用它）
