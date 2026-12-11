@@ -4,7 +4,7 @@
 都放里面。成功校验后以不覆盖方式发布到 `output_path`，再清理临时目录；失败清理本次临时
 资源，清理异常只 warning，不遮蔽原始失败。
 
-素材以清单为唯一来源；输出清单使用绝对路径，不得写入素材目录。区间为媒体轴半开区间，
+素材以段索引为唯一来源；输出清单使用绝对路径，不得写入素材目录。区间为媒体轴半开区间，
 轨尾允许截断；墙钟元数据与出片使用同一次选段。FFmpeg 配置在执行时读取，导入不初始化
 Settings。
 """
@@ -20,9 +20,9 @@ from typing import List, Sequence
 
 from app.types.run import RunIdentity
 from . import _layout, _read, _timeline, _vod
-from ._read import NoSegments, SegmentMissing, _SegmentRow
+from ._read import NoSegments, SegmentMissing
 from ._timeline import MediaTimeline
-from .types import ClipExportResult, ExportResult, MediaRange
+from .types import ClipExportResult, ExportResult, MediaRange, SegmentMeta
 
 logger = logging.getLogger(__name__)
 _CLIP_PRESET = "veryfast"
@@ -44,7 +44,7 @@ class ExportNoSegments(NoSegments, ExportError):
 
 
 class ExportSegmentMissing(SegmentMissing, ExportError):
-    """清单登记了段，但段文件不在盘上（源素材被回收 / 未落盘完成）。"""
+    """段索引登记了段，但段文件不在盘上（源素材被回收 / 未落盘完成）。"""
 
 
 class ExportRangeError(ExportError):
@@ -62,8 +62,8 @@ class ExportExecutionError(ExportError):
 def export_track(run: RunIdentity, track: str, *, output_path: Path) -> ExportResult:
     """转封装当前已登记段；缺段/init、目标冲突或执行失败时抛领域异常。"""
     _layout.require_track(track)
-    snapshot = _read._read_snapshot(run, track)
-    rows: List[_SegmentRow] = list(snapshot.rows)
+    snapshot = _read.query_track(run, track)
+    rows: List[SegmentMeta] = list(snapshot.segments)
     if not rows:
         raise ExportNoSegments(f"No {track} segments for {run}")
     init_path = _read.query_init(run, track)
@@ -95,10 +95,10 @@ def export_clip(
     """
     _layout.require_track(track)
     _require_media_range(media_range)
-    snapshot = _read._read_snapshot(run, track)
-    if not snapshot.rows:
+    snapshot = _read.query_track(run, track)
+    if not snapshot.segments:
         raise ExportNoSegments(f"No {track} segments for {run}")
-    timeline = _timeline.build_timeline(snapshot.meta)
+    timeline = _timeline.build_timeline(snapshot)
     window = timeline._select(media_range.start_ms, media_range.end_ms)
     if not window:
         raise ExportNoSegments(
@@ -108,8 +108,7 @@ def export_clip(
     _require_no_gap(window, track)
     init_path = _read.query_init(run, track)
 
-    rows_by_start = {row.start_ms: row for row in snapshot.rows}
-    rows = [rows_by_start[placed.segment.start_ms] for placed in window._placed]
+    rows = [placed.segment for placed in window._placed]
     _require_segment_files(run, track, rows)
 
     actual_end = min(media_range.end_ms, window.duration_ms)
@@ -184,7 +183,7 @@ def _require_media_range(media_range: MediaRange) -> None:
 
 
 def _require_segment_files(
-    run: RunIdentity, track: str, rows: Sequence[_SegmentRow],
+    run: RunIdentity, track: str, rows: Sequence[SegmentMeta],
 ) -> None:
     """清单登记过的段必须都还在盘上。
 
@@ -217,12 +216,13 @@ def _require_no_gap(window: MediaTimeline, track: str) -> None:
         f"claim continuous footage that does not exist"
     )
 
-
+# TODO 建议把清单完整生命周期：构造、uri_encoder(可选)编码、渲染成str（注意不负责写入文件）的流程整合成一个_m3u8里的函数
+# 目前这套编排在_export,_read都有重复
 def _write_manifest(
     path: Path,
     run: RunIdentity,
     track: str,
-    rows: Sequence[_SegmentRow],
+    rows: Sequence[SegmentMeta],
     *,
     init_path: Path,
 ) -> Path:
@@ -235,7 +235,7 @@ def _write_manifest(
     entries = [
         _vod.VodEntry(
             uri=_to_abs_posix_uri(_layout.segment_path(run, track, row.start_ms)),
-            duration_s=row.duration_s,
+            duration_s=row.duration_ms / 1000,
         )
         for row in rows
     ]

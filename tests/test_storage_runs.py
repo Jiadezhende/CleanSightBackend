@@ -110,10 +110,10 @@ class TestQuery:
         run = _alloc(monkeypatch, 1, 2, 10)
         hls_dir = _layout.init_path(run, track).parent
         hls_dir.mkdir()
-        playlist = _layout.playlist_path(run, track)
-        playlist.write_text("#EXTM3U\n")
+        playlist = _layout.segment_index_path(run, track)
+        playlist.write_text("")
         assert runs.query(1, 2) is None           # 只有清单头、没有条目不算
-        playlist.write_text(f"#EXTM3U\n#EXTINF:10.000,\n{track}_segment_1700000000000.mp4\n")
+        playlist.write_text('{"start_ms":1700000000000,"duration_ms":10000}\n')
         assert runs.query(1, 2) == run
 
     def test_no_visible_run_is_none(self, tmp_storage, monkeypatch):
@@ -151,7 +151,7 @@ class TestRunKeyedPorts:
         base = tmp_storage / "1" / "2" / "10" / "hls"
         assert _layout.segment_path(run, "raw", 5).parent == base
         assert _layout.init_path(run, "raw").parent == base
-        assert _layout.playlist_path(run, "raw").parent == base
+        assert _layout.segment_index_path(run, "raw").parent == base
         assert hls.query_track(run, "raw").segments == ()
 
     @pytest.mark.parametrize("write", [

@@ -191,7 +191,7 @@ async def test_playlist_404_keeps_the_structured_body(client, media_root):
 async def test_playlist_500_when_playlist_is_corrupt(client, media_root):
     """损坏清单不能伪装成空轨 / 404；返回 500，且不把本地路径回显给客户端。"""
     run = make_run(task_id=44, step_id=1, run_id=1_700_000_000_000)
-    playlist = _layout.playlist_path(run, "raw")
+    playlist = _layout.segment_index_path(run, "raw")
     playlist.parent.mkdir(parents=True, exist_ok=True)
     playlist.write_text("#EXTM3U\n#EXTINF:nan-ish,\n", encoding="utf-8")
 

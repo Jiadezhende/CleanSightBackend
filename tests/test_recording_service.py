@@ -703,5 +703,5 @@ class TestEndToEnd:
             "raw_segment_1700000.mp4",
             "raw_segment_1800000.mp4",
         ]
-        playlist = _layout.playlist_path(cq.run, "raw").read_text(encoding="utf-8")
-        assert playlist.count("#EXTINF:") == 2
+        playlist = _layout.segment_index_path(cq.run, "raw").read_text(encoding="utf-8")
+        assert playlist.count("duration_ms") == 2

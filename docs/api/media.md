@@ -49,7 +49,7 @@
 |------|---------|-----------|
 | `400` | token 内 `track` 不是 `raw` / `processed`（伪造，或签发侧 bug） | `{"detail":"Token does not point to a valid track"}` |
 | `403` | token 无效 / 签名不符 / 已过期 / `kind` 非 `segment` / 载荷形状错（缺 `track`、缺 `ts_ms` 或 `ts_ms` 为负） | `{"detail":"Invalid or expired token"}` |
-| `404` | token 合法但目标段未登记在已发布清单，或文件不存在 / 非常规文件；或 token 锁定的 run 已被 TTL 回收 / 不存在 | `{"detail":"Media file not found"}` |
+| `404` | token 合法但目标段未登记在已发布段索引，或文件不存在 / 非常规文件；或 token 锁定的 run 已被 TTL 回收 / 不存在 | `{"detail":"Media file not found"}` |
 
 > **注意是 403 不是 401**：token 校验失败（含过期、kind 不符、载荷形状错）一律 **403**，不区分"未过期但伪造"与"已过期"——body 都是同一句 `Invalid or expired token`，**别依赖 body 文案判分支，只认 status code**。
 > **400 只代表"身份值非法"**：token 里的 `track` 不是白名单值。名字类、路径类的 400 已随载荷改身份而删除——协议里没有文件名字段。

@@ -27,10 +27,10 @@ Track = Literal["raw", "processed"]
 
 @dataclass(frozen=True)
 class SegmentMeta:
-    """一个已发布段：段首帧采集墙钟（epoch ms）+ 清单声明的媒体时长（ms）。
+    """一个已发布段：段首帧采集墙钟（epoch ms）+ 索引登记的媒体时长（ms）。
 
-    `start_ms` 同时是段在 `(run, track)` 内的定位键，不是媒体轴位置。`duration_ms` 沿用
-    清单逐段 `round(duration_s * 1000)` 的口径，不能用相邻段起点差替代。
+    `start_ms` 同时是段在 `(run, track)` 内的定位键，不是媒体轴位置。`duration_ms` 是编码 timing
+    一次舍入后的整数毫秒，索引、媒体轴和 tfdt 累计共用它；只在协议输出时转为秒，不能用相邻段起点差替代。
     """
 
     start_ms: int
@@ -42,8 +42,8 @@ class TrackMeta:
     """一条轨的已发布段快照与同源汇总。
 
     调用方从 `segments` 取待播放段，不再为同一份数据分别查询摘要和段列表。`segments`
-    保持清单播放顺序；`segment_count` 由 `len(segments)` 得到，不另存字段。
-    `wall_start_ms` / `wall_end_ms` 是清单截止时本轨已发布段的最早 / 最晚墙钟边界
+    保持索引播放顺序；`segment_count` 由 `len(segments)` 得到，不另存字段。
+    `wall_start_ms` / `wall_end_ms` 是索引读取时本轨已发布段的最早 / 最晚墙钟边界
     （段尾 = 起点 + 时长），空轨为 `None`；`media_duration_ms` 与 `gap_total_ms` 空轨为 0。
     构造方负责保证汇总值与 `segments` 一致。
     """

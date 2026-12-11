@@ -98,7 +98,7 @@ def _build_vod_playlist(request: Request, run: RunIdentity, track: str) -> str:
             status_code=503,
             detail={"error": "HLS init segment missing", "detail": str(e)},
         ) from e
-    except hls.PlaylistCorrupt as e:
+    except hls.SegmentIndexCorrupt as e:
         logger.warning(
             "[HlsPlaylist] Corrupt playlist | task=%s step=%s track=%s | %s",
             run.task_id, run.step_id, track, e,

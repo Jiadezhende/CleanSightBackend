@@ -24,7 +24,7 @@ from app.types.run import RunIdentity
 from app.settings import settings
 from app.storage import hls
 from app.storage.hls import (
-    _decode, _encode, _fmp4, _idx, _layout, _m3u8, _read, _timeline,
+    _decode, _encode, _fmp4, _idx, _layout, _segment_index, _read, _timeline,
 )
 
 
@@ -163,7 +163,7 @@ class TestLayout:
             _layout.segment_path(RUN, "raw", 42),
             _layout.sidecar_path(RUN, "raw", 42),
             _layout.init_path(RUN, "raw"),
-            _layout.playlist_path(RUN, "raw"),
+            _layout.segment_index_path(RUN, "raw"),
             _layout.stage_dir(RUN, "raw", 42),
         ):
             assert path.parent == expected
@@ -177,7 +177,7 @@ class TestLayout:
     @pytest.mark.parametrize("track", ["RAW", "raw ", "detection", ""])
     def test_invalid_track_raises(self, track):
         with pytest.raises(ValueError):
-            _layout.playlist_path(RUN, track)
+            _layout.segment_index_path(RUN, track)
 
     def test_locating_does_not_touch_disk(self, tmp_storage):
         _layout.segment_path(RUN, "raw", 42)
@@ -205,7 +205,7 @@ class TestFacadeSurface:
         "export_track", "export_clip", "ExportResult", "ClipExportResult",
         "ExportError", "ExportNoSegments", "ExportRangeError",
         "ExportRangeGapError", "ExportSegmentMissing", "ExportExecutionError",
-        "InitMissing", "NoSegments", "SegmentMissing", "PlaylistCorrupt",
+        "InitMissing", "NoSegments", "SegmentMissing", "SegmentIndexCorrupt",
         "SegmentExists", "EmptyTimelineError", "SidecarMissing", "TRACKS",
     }
     RETIRED = {
@@ -213,7 +213,7 @@ class TestFacadeSurface:
         "list_segments_in_range", "query_timeline", "query_span",
         "query_has_segments", "gaps", "first_gap", "total_gap_ms",
         "GAP_THRESHOLD_MS", "VodEntry", "render_vod", "read_segment",
-        "segment_path", "sidecar_path", "playlist_path", "ts_to_ms",
+        "segment_path", "sidecar_path", "segment_index_path", "ts_to_ms",
     }
 
     def test_retired_members_are_gone(self):
@@ -229,77 +229,6 @@ class TestFacadeSurface:
 # ---------------------------------------------------------------------------
 # LIVE 清单
 # ---------------------------------------------------------------------------
-
-
-class TestPlaylistCodec:
-    def test_header_written_once_and_declares_init(self, tmp_path):
-        playlist = tmp_path / "raw_playlist.m3u8"
-        _m3u8.append(playlist, "raw_init.mp4", 1.0, "raw_segment_0.mp4")
-        _m3u8.append(playlist, "raw_init.mp4", 1.0, "raw_segment_1.mp4")
-        text = playlist.read_text(encoding="utf-8")
-        assert text.count("#EXTM3U") == 1
-        assert text.count('#EXT-X-MAP:URI="raw_init.mp4"') == 1
-        assert text.count("#EXTINF:") == 2
-
-    def test_no_endlist_in_live_playlist(self, tmp_path):
-        playlist = tmp_path / "raw_playlist.m3u8"
-        _m3u8.append(playlist, "raw_init.mp4", 1.0, "raw_segment_0.mp4")
-        assert "#EXT-X-ENDLIST" not in playlist.read_text(encoding="utf-8")
-
-    def test_missing_playlist_is_empty(self, tmp_path):
-        assert _m3u8.entries(tmp_path / "nope.m3u8") == []
-        assert _m3u8.total_duration(tmp_path / "nope.m3u8") == 0.0
-
-    def test_roundtrip_with_append(self, tmp_path):
-        playlist = tmp_path / "raw_playlist.m3u8"
-        written = [("raw_segment_0.mp4", 1.0), ("raw_segment_1.mp4", 2.5), ("raw_segment_2.mp4", 0.125)]
-        for name, duration in written:
-            _m3u8.append(playlist, "raw_init.mp4", duration, name)
-
-        got = _m3u8.entries(playlist)
-        assert got == pytest.approx(written)
-        assert sum(d for _, d in got) == pytest.approx(_m3u8.total_duration(playlist))
-        assert _m3u8.has_entry(playlist, "raw_segment_1.mp4") is True
-        assert _m3u8.has_entry(playlist, "raw_segment_9.mp4") is False
-
-    def test_order_is_the_playlist_order(self, tmp_path):
-        playlist = tmp_path / "raw_playlist.m3u8"
-        for name in ["raw_segment_9.mp4", "raw_segment_1.mp4", "raw_segment_5.mp4"]:
-            _m3u8.append(playlist, "raw_init.mp4", 1.0, name)
-
-        assert [n for n, _ in _m3u8.entries(playlist)] == [
-            "raw_segment_9.mp4", "raw_segment_1.mp4", "raw_segment_5.mp4"
-        ]
-
-    def test_header_only_playlist_is_empty(self, tmp_path):
-        playlist = tmp_path / "raw_playlist.m3u8"
-        playlist.write_text(_m3u8.header("raw_init.mp4"), encoding="utf-8")
-        assert _m3u8.entries(playlist) == []
-
-    @pytest.mark.parametrize(
-        "body",
-        [
-            "#EXTM3U\n#EXTINF:nan-ish,\na.mp4\n",
-            "#EXTM3U\n#EXTINF:1.000\n",
-            "#EXTM3U\n#EXTINF:1.000,\n",
-            "#EXTM3U\na.mp4\n",
-            "#EXTM3U\n#EXTINF:1.000,\na.mp4\n#EXTINF:2.000,\n",
-        ],
-    )
-    def test_corrupt_playlist_raises(self, tmp_path, body):
-        playlist = tmp_path / "raw_playlist.m3u8"
-        playlist.write_text(body, encoding="utf-8")
-        with pytest.raises(_m3u8.PlaylistCorrupt):
-            _m3u8.entries(playlist)
-
-    def test_optionally_titled_extinf_is_accepted(self, tmp_path):
-        playlist = tmp_path / "raw_playlist.m3u8"
-        playlist.write_text(
-            "#EXTM3U\n#EXT-X-PROGRAM-DATE-TIME:2026-09-19T12:00:00.000Z\n"
-            "#EXTINF:1.000,segment title\nraw_segment_1.mp4\n",
-            encoding="utf-8",
-        )
-        assert _m3u8.entries(playlist) == [("raw_segment_1.mp4", 1.0)]
 
 
 # ---------------------------------------------------------------------------
@@ -358,23 +287,16 @@ class TestQueryTrack:
         ( _hls_dir(tmp_storage) / f"raw_segment_{TS0 + 50_000}.mp4" ).write_bytes(b"orphan")
         assert [seg.start_ms for seg in hls.query_track(RUN, "raw").segments] == [TS0]
 
-    @pytest.mark.parametrize(
-        "entry_name",
-        ["somebody_elses_file.mp4", "processed_segment_1700000000000.mp4"],
-    )
-    def test_invalid_playlist_entry_is_corrupt(self, tmp_storage, entry_name):
+    def test_invalid_index_entry_is_corrupt(self, tmp_storage):
         _seed([(TS0, 10.0)])
-        _m3u8.append(_layout.playlist_path(RUN, "raw"), "raw_init.mp4", 1.0, entry_name)
-        with pytest.raises(hls.PlaylistCorrupt):
+        _layout.segment_index_path(RUN, "raw").write_text('{"start_ms":1,"duration_ms":"bad"}\n', encoding="utf-8")
+        with pytest.raises(hls.SegmentIndexCorrupt):
             hls.query_track(RUN, "raw")
 
     def test_duplicate_start_is_corrupt(self, tmp_storage):
         _seed([(TS0, 10.0)])
-        _m3u8.append(
-            _layout.playlist_path(RUN, "raw"), "raw_init.mp4", 1.0,
-            _layout.segment_name("raw", TS0),
-        )
-        with pytest.raises(hls.PlaylistCorrupt):
+        _segment_index.append(_layout.segment_index_path(RUN, "raw"), hls.SegmentMeta(TS0, 1000))
+        with pytest.raises(hls.SegmentIndexCorrupt):
             hls.query_track(RUN, "raw")
 
     def test_playlist_order_is_preserved_not_sorted(self, tmp_storage):
@@ -597,14 +519,14 @@ class TestTfdtPatch:
         fragment.write_bytes(_fragment_bytes(0, version=0))
         assert _fmp4.patch_tfdt(fragment, 0xFFFFFFFF + 1) is False
 
-    def test_seconds_to_ticks_uses_pinned_timescale(self):
+    def test_milliseconds_to_ticks_uses_pinned_timescale(self):
         assert _fmp4.TIMESCALE == 90000
-        assert _fmp4.seconds_to_ticks(10.013) == 901_170
+        assert _fmp4.milliseconds_to_ticks(10_013) == 901_170
 
 
 class TestEffectiveFps:
     def test_reads_rate_from_timestamps(self):
-        assert _encode.effective_fps(_frames(15, fps=15.0)) == pytest.approx(15.0)
+        assert _encode.timing(_frames(15, fps=15.0)).fps == pytest.approx(15.0)
 
     @pytest.mark.parametrize(
         "frames",
@@ -617,13 +539,13 @@ class TestEffectiveFps:
         ],
     )
     def test_degenerate_segments_fall_back(self, frames):
-        assert _encode.effective_fps(frames) == 15.0
+        assert _encode.timing(frames).fps == 15.0
 
     def test_duration_is_frames_over_fps_not_ts_span(self):
         frames = _frames(15, fps=15.0)
-        fps = _encode.effective_fps(frames)
+        fps, duration_ms = _encode.timing(frames)
         span = frames[-1].timestamp - frames[0].timestamp
-        assert _encode.media_duration(len(frames), fps) == pytest.approx(span + 1 / 15)
+        assert duration_ms == round((span + 1 / 15) * 1000)
 
 
 # ---------------------------------------------------------------------------
@@ -639,9 +561,9 @@ class TestInsertSegment:
         names = sorted(p.name for p in _hls_dir(tmp_storage).iterdir())
         assert names == [
             "raw_init.mp4",
-            "raw_playlist.m3u8",
             "raw_segment_1700000.idx",
             "raw_segment_1700000.mp4",
+            "raw_segments.jsonl",
         ]
 
     def test_processed_track_writes_no_sidecar(self, tmp_storage, fake_pipeline):
@@ -650,8 +572,8 @@ class TestInsertSegment:
 
     def test_extinf_matches_frames_over_eff_fps(self, tmp_storage, fake_pipeline):
         hls.insert_segment(RUN, "raw", _frames())
-        text = _layout.playlist_path(RUN, "raw").read_text(encoding="utf-8")
-        assert "#EXTINF:1.000,\nraw_segment_1700000.mp4\n" in text
+        text = _layout.segment_index_path(RUN, "raw").read_text(encoding="utf-8")
+        assert _segment_index.read(_layout.segment_index_path(RUN, "raw")) == (hls.SegmentMeta(1_700_000, 1000),)
 
     def test_sidecar_holds_every_frame_ts(self, tmp_storage, fake_pipeline):
         meta = hls.insert_segment(RUN, "raw", _frames())
@@ -664,6 +586,20 @@ class TestInsertSegment:
 
         assert _read_tfdt(_layout.segment_path(RUN, "raw", first.start_ms)) == 0
         assert _read_tfdt(_layout.segment_path(RUN, "raw", second.start_ms)) == 90_000
+
+    def test_fractional_millisecond_segments_use_one_integer_timebase(self, tmp_storage, fake_pipeline):
+        expected_offset_ms = 0
+        for i in range(20):
+            frames = _frames(7, start=1700 + i, fps=29.97)
+            timing = _encode.timing(frames)
+            meta = hls.insert_segment(RUN, "raw", frames)
+            assert meta.duration_ms == timing.duration_ms == 234
+            assert _read_tfdt(_layout.segment_path(RUN, "raw", meta.start_ms)) == expected_offset_ms * 90
+            expected_offset_ms += meta.duration_ms
+        track = hls.query_track(RUN, "raw")
+        assert track.media_duration_ms == expected_offset_ms == 4680
+        text = hls.build_playlist(RUN, "raw", uri_encoder=lambda run, track, start: str(start))
+        assert text.count("#EXTINF:0.234,") == 20
 
     def test_gap_in_wall_clock_leaves_no_gap_on_media_axis(self, tmp_storage, fake_pipeline):
         hls.insert_segment(RUN, "raw", _frames(start=1700.0))
@@ -691,7 +627,7 @@ class TestInsertSegment:
         hls.insert_segment(RUN, "raw", _frames())
         with pytest.raises(hls.SegmentExists):
             hls.insert_segment(RUN, "raw", _frames())
-        assert _layout.playlist_path(RUN, "raw").read_text(encoding="utf-8").count("#EXTINF:") == 1
+        assert _layout.segment_index_path(RUN, "raw").read_text(encoding="utf-8").count("duration_ms") == 1
 
     def test_duplicate_playlist_entry_is_rejected(self, tmp_storage, fake_pipeline):
         _seed([(1_700_000, 1.0)])
@@ -699,10 +635,10 @@ class TestInsertSegment:
             hls.insert_segment(RUN, "raw", _frames())
 
     def test_corrupt_playlist_aborts_without_publishing(self, tmp_storage, fake_pipeline):
-        playlist = _layout.playlist_path(RUN, "raw")
+        playlist = _layout.segment_index_path(RUN, "raw")
         playlist.parent.mkdir(parents=True)
         playlist.write_text("#EXTM3U\n#EXTINF:nan-ish,\n", encoding="utf-8")
-        with pytest.raises(hls.PlaylistCorrupt):
+        with pytest.raises(hls.SegmentIndexCorrupt):
             hls.insert_segment(RUN, "raw", _frames())
         assert not _layout.segment_path(RUN, "raw", 1_700_000).exists()
 
@@ -722,7 +658,7 @@ class TestInsertSegment:
         names = sorted(p.name for p in _hls_dir(tmp_storage).iterdir())
         assert "raw_segment_1800000.mp4" not in names
         assert "raw_segment_1800000.idx" not in names
-        assert _layout.playlist_path(RUN, "raw").read_text(encoding="utf-8").count("#EXTINF:") == 1
+        assert _layout.segment_index_path(RUN, "raw").read_text(encoding="utf-8").count("duration_ms") == 1
 
     def test_retry_reuses_stage_key(self, tmp_storage, fake_pipeline):
         stage = _layout.stage_dir(RUN, "raw", 1_700_000)
@@ -739,7 +675,7 @@ class TestInsertSegment:
         meta = hls.insert_segment(RUN, "raw", _frames())
         assert _layout.segment_path(RUN, "raw", meta.start_ms).exists()
         assert not _layout.sidecar_path(RUN, "raw", meta.start_ms).exists()
-        assert "#EXTINF:" in _layout.playlist_path(RUN, "raw").read_text(encoding="utf-8")
+        assert "duration_ms" in _layout.segment_index_path(RUN, "raw").read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -907,10 +843,10 @@ class TestInsertSegmentEndToEnd:
         assert head[4:8] == b"styp" and b"moof" in head
         assert _layout.init_path(RUN, "raw").read_bytes()[4:8] == b"ftyp"
 
-        playlist = _layout.playlist_path(RUN, "raw").read_text(encoding="utf-8")
-        assert playlist.count("#EXTINF:1.000,") == 2
+        playlist = _layout.segment_index_path(RUN, "raw").read_text(encoding="utf-8")
+        assert playlist.count("duration_ms") == 2
         assert _read_tfdt(_layout.segment_path(RUN, "raw", first.start_ms)) == 0
-        assert _read_tfdt(fragment) == _fmp4.seconds_to_ticks(1.0)
+        assert _read_tfdt(fragment) == _fmp4.milliseconds_to_ticks(1000)
         assert list(_idx.read(_layout.sidecar_path(RUN, "raw", first.start_ms))) == [
             f.timestamp for f in _frames(start=1700.0)
         ]

@@ -1,12 +1,12 @@
 """媒体轴：一条轨的段序列展开成可定位的时间轴，以及墙钟↔媒体的双向换算。
 
-    meta = hls.query_track(run, "raw")       # 读清单形成的快照（`_read.py`）
+    meta = hls.query_track(run, "raw")       # 读段索引形成的快照（`_read.py`）
     tl = hls.build_timeline(meta)            # 纯计算，不碰盘
     tl.wall_ms_at(12_345)                    # 媒体刻度 → 绝对墙钟
     tl.media_ms_at(ts_ms)                    # 绝对墙钟 → 媒体刻度（告警标记落点用它）
 
 **媒体轴是压紧的墙钟**：断流那段时间在它上面宽度为零。所以「首段墙钟 + 媒体刻度」这个换算
-只在从没断过流时成立，别在调用侧自己凑——换算要清单，只有本模块有。推导与三个同源表示见
+只在从没断过流时成立，别在调用侧自己凑——换算要段索引，只有本模块有。推导与三个同源表示见
 `docs/update/20260919_VIDEO_TIMEBASE_SELECTION.md` §1、§5.3。
 
 **「多大的空隙算断流」不是盘上事实，是本层的导出契约**：区间导出拒绝跨真实断流的区间，
@@ -48,7 +48,7 @@ class PlacedSegment:
 
     @property
     def wall_end_ms(self) -> int:
-        """段尾墙钟 = 段起点 + 清单时长。
+        """段尾墙钟 = 段起点 + duration_ms。
 
         **不能用"下一段起点"代替**：那会把断流停顿算进段长，而这个差值正是判空洞要的量。
         """
@@ -84,7 +84,7 @@ class MediaTimeline:
 
     @property
     def duration_ms(self) -> int:
-        """媒体轴总长（Σ EXTINF）—— 与 `<video>.duration` 同源。空轨为 0。"""
+        """媒体轴总长（Σ duration_ms）—— 与 `<video>.duration` 同源。空轨为 0。"""
         return self._placed[-1].media_end_ms if self._placed else 0
 
     # -------- 换算 --------

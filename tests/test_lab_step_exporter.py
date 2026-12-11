@@ -128,7 +128,7 @@ class TestErrorMapping:
         for ts in (TS0, TS1):
             _layout.segment_path(run, "raw", ts, create=True).write_bytes(b"fake")
         _layout.init_path(run, "raw").write_bytes(b"fake-init")
-        _layout.playlist_path(run, "raw").write_text("#EXTM3U\n", encoding="utf-8")
+        _layout.segment_index_path(run, "raw").write_text("", encoding="utf-8")
 
         with pytest.raises(StepExportNoSegments, match="No raw segments"):
             export_track(run, "raw", output_path=tmp_storage / "out.mp4")

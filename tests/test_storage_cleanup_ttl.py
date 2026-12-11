@@ -34,7 +34,7 @@ def _make_run_step(root: Path, task_id: int, step_id: int, run_id: int = 1700) -
     hls_dir = root / str(task_id) / str(step_id) / str(run_id) / "hls"
     hls_dir.mkdir(parents=True)
     (hls_dir / "raw_segment_1700000000.mp4").write_bytes(b"fake")
-    (hls_dir / "raw_playlist.m3u8").write_text("#EXTM3U\n", encoding="utf-8")
+    (hls_dir / "raw_segments.jsonl").write_text("", encoding="utf-8")
     return hls_dir.parent.parent
 
 
@@ -135,7 +135,7 @@ def test_failed_rename_keeps_the_step_intact(tmp_path, monkeypatch):
 
     monkeypatch.setattr(_fs.os, "rename", boom)
     assert _worker(tmp_path)._scan_and_clean() == 0
-    assert (step_dir / "1700" / "hls" / "raw_playlist.m3u8").exists()
+    assert (step_dir / "1700" / "hls" / "raw_segments.jsonl").exists()
 
 
 # --- 6. 布局不是本文件自己编的：用 runs + hls 的真实落位再钉一次 ---

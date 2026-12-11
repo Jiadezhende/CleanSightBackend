@@ -1,24 +1,6 @@
-"""hls 域的定位与命名 —— 域内每条路径都从这里出来。
+"""HLS 路径与命名。段集合由每轨 segments.jsonl 索引决定，不扫描目录。
 
-    {root}/{task_id}/{step_id}/{run_id}/hls/
-      {track}_segment_{ts_ms}.mp4   段（fMP4 fragment）      {track}_init.mp4   该轨 init
-      {track}_playlist.m3u8         LIVE 清单               raw_segment_{ts_ms}.idx  逐帧 ts
-      .stage_{track}_{ts_ms}/       写入暂存
-
-路径函数的第一个参数是 `run: RunIdentity`（由调用方经 `runs.query` / `runs.allocate` 取得）。
-
-**段身份是 `track + start_ms` 的组合**：清单里的段名先 `parse_segment_start` 解出
-`start_ms`（同时校验轨道），路径由 `track + start_ms` 重建，绝不进字符串拼接。没有外部
-字符串入口：HTTP token 装的是身份（track / ts_ms），名字只在域内生成与读回，不接外面
-传来的文件名。域里不另建 `SegmentRef` / `SegmentIdentity`。
-
-`ts_ms` 是**向下取整**到毫秒（按 ts 的精确值，不是 `int(ts * 1000)`）不是四舍五入：读侧
-段级定位建立在「段名 ts ≤ 段内首帧 ts」之上，进位会让它落到前一段。共享换算在
-`app.types.media.wall_ms`。
-
-**本模块不枚举目录**——「有哪些段」只由清单回答（`_read._read_snapshot`）。
-
-依赖上界：stdlib + `app.types`。规范见 `docs/kb/DESIGN_STORAGE_LAYER.md` §3。
+段键为首帧墙钟向下取整的毫秒，路径由 run、track 和 start_ms 构造。
 """
 
 from __future__ import annotations
@@ -53,7 +35,7 @@ def domain_dir(run: RunIdentity, *, create: bool = False) -> Path:
     """
     return _root.domain_dir(run, _DOMAIN, create=create)
 
-
+# TODO 为什么track到了另一层，依然用str而不是枚举类型？我觉得完全可以在请求到达时就完成str->enum的转换
 def require_track(track: str) -> str:
     """校验轨道名，返回原值；非法抛 `ValueError`。**包内公开、不出包**（facade 的 `__all__`
     不含它）。
@@ -82,13 +64,9 @@ def segment_name(track: str, start_ms: int) -> str:
     """
     return f"{require_track(track)}_segment_{int(start_ms)}{_SEGMENT_SUFFIX}"
 
-
+# TODO 这段逻辑不需要单独抽象，直接内联到调用点
 def parse_segment_start(name: str, track: str) -> Optional[int]:
-    """段文件名 → `start_ms`；不是合法段名或不属于 `track` 返回 `None`。
-
-    只服务域内读回自己写的清单条目，不出包：外部没有拿名字换身份的需求。不抛——清单里
-    有非法条目时由 `_read` 判定为 `PlaylistCorrupt`，本函数只回答"这一个名字解不解得出"。
-    """
+    """旧格式段名 → start_ms；非法或异轨返回 None。新索引读取不再依赖此函数。"""
     require_track(track)
     m = _SEGMENT_RE.match(name)
     if m is None or m.group("track") != track:
@@ -126,10 +104,10 @@ def init_name(track: str) -> str:
     """
     return f"{require_track(track)}_init.mp4"
 
-
-def playlist_path(run: RunIdentity, track: str) -> Path:
-    """该轨的 LIVE playlist 路径。"""
-    return domain_dir(run) / f"{require_track(track)}_playlist.m3u8"
+# TODO 在领域包里，哪些函数前边加_，哪些不用？重新规划一下，定一个合理的规范
+def segment_index_path(run: RunIdentity, track: str) -> Path:
+    """该轨已发布段的追加式 JSONL 索引路径。"""
+    return domain_dir(run) / f"{require_track(track)}_segments.jsonl"
 
 
 def stage_dir(run: RunIdentity, track: str, start_ms: int) -> Path:

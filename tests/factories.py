@@ -176,13 +176,13 @@ def seed_hls_segments(
     `items` 收 `[ts_ms]` 或 `[(ts_ms, extinf_s)]`（ts_ms 是段名里的 epoch 毫秒）。
 
     **登记那一步不能省**：「有哪些段」只由清单回答，光有段文件 = 没有段（在途，或
-    `_m3u8.append` 失败留下的孤儿）。不走 `hls.insert_segment` 只是为了免拉 cv2/ffmpeg，
+    `_segment_index.append` 失败留下的孤儿）。不走 `hls.insert_segment` 只是为了免拉 cv2/ffmpeg，
     落盘形态与它一致。
 
     调用前须让 `settings.storage_dir` 指到临时目录（conftest 的 `tmp_storage` fixture）。
     """
     from app.storage import runs
-    from app.storage.hls import _layout, _m3u8
+    from app.storage.hls import _layout, _segment_index, SegmentMeta
 
     run = make_run(task_id, step_id)
     normalised = [it if isinstance(it, tuple) else (it, default_extinf_s) for it in items]
@@ -191,9 +191,9 @@ def seed_hls_segments(
     for ts_ms, extinf_s in normalised:
         path = _layout.segment_path(run, track, ts_ms)
         path.write_bytes(b"fake-fmp4")
-        _m3u8.append(
-            _layout.playlist_path(run, track),
-            _layout.init_name(track), extinf_s, path.name,
+        _segment_index.append(
+            _layout.segment_index_path(run, track),
+            SegmentMeta(ts_ms, round(extinf_s * 1000)),
         )
     if with_init:
         _layout.init_path(run, track).write_bytes(b"fake-init")

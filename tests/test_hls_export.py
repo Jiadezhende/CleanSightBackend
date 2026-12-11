@@ -109,7 +109,7 @@ class TestExportWholeTrack:
         assert not manifest.is_relative_to(hls_dir)
         assert manifest == _out(tmp_storage).parent / manifest.parent.name / "manifest.m3u8"
         assert not cap["work_dir"].exists()
-        assert sorted(p.name for p in hls_dir.glob("*.m3u8")) == ["raw_playlist.m3u8"]
+        assert not list(hls_dir.glob("*.m3u8"))
 
     def test_manifest_uses_absolute_posix_paths(self, tmp_storage, monkeypatch):
         hls_dir = _seed(_contiguous(2))
@@ -220,7 +220,7 @@ class TestExportWholeTrack:
 
         assert not target.exists()
         assert not cap["work_dir"].exists()
-        assert sorted(p.name for p in hls_dir.glob("*.m3u8")) == ["raw_playlist.m3u8"]
+        assert not list(hls_dir.glob("*.m3u8"))
         assert _layout.segment_path(_run(), "raw", TS0).exists()
 
     def test_ffmpeg_timeout_is_domain_error(self, tmp_storage, monkeypatch):
@@ -453,14 +453,14 @@ class TestExportInRange:
     def test_clip_metadata_and_input_share_one_snapshot(self, tmp_storage, monkeypatch):
         _seed(_contiguous(3))
         cap = _capture(monkeypatch)
-        original = hls_export._read._read_snapshot
+        original = hls_export._read.query_track
         calls = []
 
         def once(*args):
             calls.append(args)
             return original(*args)
 
-        monkeypatch.setattr(hls_export._read, "_read_snapshot", once)
+        monkeypatch.setattr(hls_export._read, "query_track", once)
 
         result = hls.export_clip(
             _run(), "raw", hls.MediaRange(5_000, 25_000),

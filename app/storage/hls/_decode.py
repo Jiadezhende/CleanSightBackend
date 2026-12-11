@@ -213,7 +213,7 @@ def read_segment(
     Args:
         run: 该 run。
         track: 必须 `"raw"`。
-        start_ms: 段键（清单里的墙钟起点毫秒）。
+        start_ms: 段键（索引里的墙钟起点毫秒）。
         width / height: 输出分辨率。**无默认值**——静默产出一个尺寸会在下游变成
             train-serve skew。
         start_ts / end_ts: 闭区间的墙钟秒，`None` 为该侧不设限。
@@ -278,8 +278,8 @@ def iter_frames(
 
     Raises: 同 `read_segment`（首次迭代时才发生，本函数是生成器）。
     """
-    snapshot = _read._read_snapshot(run, _RAW_TRACK)
-    for row in _read._select_rows(snapshot.rows, start_ts=start_ts, end_ts=end_ts):
+    snapshot = _read.query_track(run, _RAW_TRACK)
+    for row in _read._select_rows(snapshot.segments, start_ts=start_ts, end_ts=end_ts):
         yield from read_segment(
             run, _RAW_TRACK, row.start_ms,
             width=width, height=height, start_ts=start_ts, end_ts=end_ts,
