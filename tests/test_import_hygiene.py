@@ -128,7 +128,7 @@ BUDGET = {
     "app.services.algorithm.colorstrip.config": (set(), 0.40),   # yaml
     "app.services.algorithm.colorstrip.grader": (set(), 0.60),   # numpy
     "app.services.algorithm.colorstrip.cli":    (set(), 0.60),   # 同上；argparse 不加码
-    "app.services.lab.service":  (set(), 0.60),   # routers/lab 模块级 import 它；经 clip_builder 拽 hls（numpy），实测 ~0.17s
+    "app.services.lab.service":  (set(), 0.60),   # routers/lab 模块级 import 它；直接导入 hls（numpy），实测 ~0.17s
     # session（LAYER_PACKAGES 白名单包，逐模块登记）：channels 经 utils.metrics 拉起 prometheus_client，
     # config 吃 yaml，别的只有 stdlib + app.types
     "app.services.session":               (set(), 0.20),   # 标记型 __init__

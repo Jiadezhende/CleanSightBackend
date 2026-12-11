@@ -1,7 +1,7 @@
 """送标服务 `app.services.lab.service` 单元测试。
 
-裁剪与上传用替身（fake build_clip / fake LabelStudioClient，monkeypatch 到 service 模块上），
-不跑 ffmpeg、不连 LS。`build_clip` 自身行为见 test_lab_clip_builder.py，`export_track` 见
+裁剪与上传用替身（fake hls.export_clip / fake LabelStudioClient，monkeypatch 到 service 模块上），
+不跑 ffmpeg、不连 LS。裁剪行为见 test_lab_clip_builder.py，整轨导出见
 test_lab_step_exporter.py；本文件覆盖编排（校验 → 裁剪 → 上传 → 使用权）与导出任务的归属。
 """
 
@@ -13,9 +13,11 @@ import pytest
 from app.storage.hls import Track
 from app.services.lab import runtime_config
 from app.services.lab import service as lab_service
-from app.services.lab.clip_builder import ClipBuildError, ClipRangeGapError, ClipRangeOutOfBoundsError
+from app.services.lab.service import (
+    StepExportError,
+    StepExportNoSegments,
+)
 from app.services.lab.label_studio_client import LabelStudioTaskResult
-from app.services.lab.step_exporter import StepExportError, StepExportNoSegments
 from app.services.lab.types import ClipRange
 from app.settings import settings
 from app.storage import exports, hls
@@ -29,15 +31,16 @@ from factories import make_run
 
 
 class FakeBuild:
-    """替身：记录 `build_clip` 入参；`fail_by_start[start] = 异常实例`，其余成功。"""
+    """替身：记录 `hls.export_clip` 入参；`fail_by_start[start] = 异常实例`，其余成功。"""
 
     calls: List[dict] = []
     fail_by_start: dict = {}
 
-    def __call__(self, run, clip, output_path, *, max_duration_ms):
+    def __call__(self, run, track, media_range, *, output_path):
+        clip = ClipRange(media_range.start_ms, media_range.end_ms)
         self.calls.append({
             "run": run, "clip": clip, "output_path": output_path,
-            "max_duration_ms": max_duration_ms,
+            "track": track,
         })
         err = self.fail_by_start.get(clip.start_media_ms)
         if err is not None:
@@ -74,7 +77,7 @@ class FakeLS:
 def fakes(monkeypatch, tmp_path):
     FakeBuild.calls, FakeBuild.fail_by_start = [], {}
     FakeLS.instances, FakeLS.results_by_name = [], {}
-    monkeypatch.setattr(lab_service, "build_clip", FakeBuild())
+    monkeypatch.setattr(hls, "export_clip", FakeBuild())
     monkeypatch.setattr(lab_service, "LabelStudioClient", FakeLS)
     monkeypatch.setattr(settings, "export_temp_dir", str(tmp_path / "exports"))
     return tmp_path
@@ -197,8 +200,11 @@ class TestSubmitClips:
         monkeypatch.setattr(lab_service, "_EXPORT_MAX_CLIP_MS", 123_000)
         _submit([ClipRange(0, 1_000)])
 
-        # 单段上限由 service 的策略给到裁剪函数；执行配置（ffmpeg 路径 / 编码 preset）不跨层。
-        assert FakeBuild.calls[0]["max_duration_ms"] == 123_000
+        # service 执行单段上限；HLS 只收到 raw 轨与媒体范围。
+        assert FakeBuild.calls[0]["track"] == Track.RAW
+        rejected = _submit([ClipRange(0, 124_000)])
+        assert rejected.clips[0].error_code == "ffmpeg_failed"
+        assert len(FakeBuild.calls) == 1
         assert FakeLS.instances[0].args == ("http://ls", "tok", 60)
 
     def test_all_success_leaves_files_for_ttl(self, fakes):
@@ -220,9 +226,9 @@ class TestSubmitClips:
     @pytest.mark.parametrize(
         "exc,code",
         [
-            (ClipRangeOutOfBoundsError("oob"), "range_out_of_bounds"),
-            (ClipRangeGapError("gap"), "range_gap"),
-            (ClipBuildError("boom"), "ffmpeg_failed"),
+            (hls.ExportNoSegments("oob"), "range_out_of_bounds"),
+            (hls.ExportRangeGapError("gap"), "range_gap"),
+            (hls.ExportExecutionError("boom"), "ffmpeg_failed"),
         ],
     )
     def test_build_failure_codes(self, fakes, exc, code):
@@ -258,14 +264,14 @@ class TestSubmitClips:
         assert c.error_code == "ls_bad_response"
 
     def test_failure_with_keep_retains_job_dir(self, fakes):
-        FakeBuild.fail_by_start = {0: ClipBuildError("x")}
+        FakeBuild.fail_by_start = {0: hls.ExportExecutionError("x")}
         out = _submit([ClipRange(0, 1_000)], keep=True)
         job_dir = FakeBuild.calls[0]["output_path"].parent
         assert out.job_dir == job_dir
         assert out.job_dir.is_dir()
 
     def test_failure_without_keep_hides_path_but_leaves_files(self, fakes):
-        FakeBuild.fail_by_start = {0: ClipBuildError("x")}
+        FakeBuild.fail_by_start = {0: hls.ExportExecutionError("x")}
         out = _submit([ClipRange(0, 1_000)], keep=False)
         assert out.job_dir is None
         assert FakeBuild.calls[0]["output_path"].parent.is_dir()
@@ -283,7 +289,7 @@ class TestSubmitClips:
 
 class TestExportStep:
     def _patch_export(self, monkeypatch, *, error=None):
-        """替换 `service.export_track`：翻译层自身的行为见 test_lab_step_exporter.py。"""
+        """替换 `hls.export_track`：翻译层自身的行为见 test_lab_step_exporter.py。"""
         seen = {}
 
         def fake(run, track, *, output_path):
@@ -293,7 +299,7 @@ class TestExportStep:
                 raise error
             return hls.ExportResult(output_path=output_path, size_bytes=3, n_source_segments=1)
 
-        monkeypatch.setattr(lab_service, "export_track", fake)
+        monkeypatch.setattr(hls, "export_track", fake)
         return seen
 
     def test_allocates_under_settings_temp_dir_and_returns_lease(self, tmp_path, monkeypatch):
@@ -321,7 +327,7 @@ class TestExportStep:
 
     def test_failure_releases_lease_without_removing_files(self, tmp_path, monkeypatch):
         monkeypatch.setattr(settings, "export_temp_dir", str(tmp_path / "exp"))
-        seen = self._patch_export(monkeypatch, error=StepExportError("failed"))
+        seen = self._patch_export(monkeypatch, error=hls.ExportExecutionError("failed"))
 
         with pytest.raises(StepExportError):
             lab_service.export_step(make_run(1, 1), Track.RAW)

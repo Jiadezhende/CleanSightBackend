@@ -23,7 +23,7 @@ from app.db import tasks as db_tasks
 from app.types.run import RunIdentity
 from app.services.lab import runtime_config as lab_config
 from app.services.lab import service as lab_service
-from app.services.lab.step_exporter import (
+from app.services.lab.service import (
     StepExportError,
     StepExportInitMissing,
     StepExportNoSegments,

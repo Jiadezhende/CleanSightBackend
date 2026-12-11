@@ -32,7 +32,7 @@
 
 取一组连续段时，Windows 实测 HLS demuxer 和 `concat:` 都将首段媒体起点归零，可用「目标媒体位置减子集首段位置」算输出侧裁剪偏移。
 FFmpeg 时间轴来自 fragment 的 `tfdt` 和样本时长，改写 `EXTINF` 不会修复错误的片段时间戳。
-[整轨导出](../../app/services/lab/step_exporter.py) · [裁剪](../../app/services/lab/clip_builder.py) · [按帧取像素](../../app/storage/hls/_decode.py)
+[整轨导出与裁剪](../../app/services/lab/service.py) · [按帧取像素](../../app/storage/hls/_decode.py)
 
 ## 5. 产物验收与失败模式
 
@@ -53,7 +53,7 @@ Windows 实测取 6 秒、10 fps 的 `testsrc`，生成三个 2 秒的 fragment�
 
 要检出静默截短，用 `ffprobe` 将产物时长与预期比较，容差按帧间隔和封装精度确定。整轨预期是快照清单的 `EXTINF` 之和，裁剪预期按所选窗口及轨尾截断计算。
 **当前两个 Lab 调用点均只检查 FFmpeg 退出状态和文件属性能否读取，尚无媒体流与实测时长校验。**
-[整轨导出](../../app/services/lab/step_exporter.py) · [裁剪](../../app/services/lab/clip_builder.py)
+[整轨导出与裁剪](../../app/services/lab/service.py)
 
 ## 6. 验证与来源
 

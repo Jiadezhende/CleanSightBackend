@@ -37,7 +37,7 @@ router 只留检查顺序、HTTP 错误映射与 DTO 组装：平台 DB 一律�
 | `task.py` | `db_alarms.query_task_alarms`；`db_tasks.query_source_ips`（history 补点位） | `runs.query_latest_by_step` + `hls.query_span`；`tasks.list_task_ids` / `latest_run_id` | `session_service`；`inference.online.naming.get_task_metric_map`（函数体内） |
 | `traceback.py` | `db_alarms.query_step_alarms` + `detected_at_ms`（`DatabaseError` 退化为空 events） | `hls.list_segments` / `query_has_init`（playlist）；`hls.query_span` / `query_timeline` + `runs.query_lifespan_ms`（timeline） | `resolve_run`、`MediaToken`、`services/utils` 的 `total_gap_ms` / `render_vod` |
 | `ai.py` | — | `inference.read_temporal` | `resolve_timeline`、`session_service` |
-| `lab.py` | `db_tasks.query_tasks`（按磁盘候选过滤并补平台字段） | `runs` / `hls` / `tasks`（storage 模式）、`inference.query_has_offline_results` | `services/lab/{service,runtime_config,step_exporter}`、`resolve_run` / `resolve_timeline` |
+| `lab.py` | `db_tasks.query_tasks`（按磁盘候选过滤并补平台字段） | `runs` / `hls` / `tasks`（storage 模式）、`inference.query_has_offline_results` | `services/lab/{service,runtime_config}`、`resolve_run` / `resolve_timeline` |
 | `media.py` | — | `hls` 路径解析 | `resolve_media_run`、`MediaToken` |
 | `admin.py` | — | `inference.read_alarms` | `offline_job_service`、`session_service`、`resolve_run` / `resolve_timeline` |
 | `health.py` | — | — | `health_monitor_worker` 与 `mediamtx_worker`（routers → daemons 只读） |

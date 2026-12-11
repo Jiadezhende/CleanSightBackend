@@ -26,14 +26,7 @@ from app.types.run import RunIdentity
 from app.storage import exports
 
 from . import runtime_config
-from .clip_builder import (
-    ClipBuildError,
-    ClipRangeGapError,
-    ClipRangeOutOfBoundsError,
-    build_clip,
-)
 from .label_studio_client import LabelStudioClient
-from .step_exporter import export_track
 from .types import (
     ERR_FFMPEG_FAILED,
     ERR_LS_BAD_RESPONSE,
@@ -54,6 +47,18 @@ _EXPORT_MAX_CLIPS_PER_SUBMIT = 20
 
 class LabelStudioNotConfiguredError(Exception):
     """LS url 或 token 未配置（url 在送标页面设，token 只来自 env）。"""
+
+
+class StepExportError(Exception):
+    """整轨导出失败基类，路由映射 500。"""
+
+
+class StepExportNoSegments(StepExportError):
+    """该 run 该轨没有可导出的段，路由映射 404。"""
+
+
+class StepExportInitMissing(StepExportError):
+    """该轨缺 init，路由映射 503。"""
 
 
 def require_label_studio() -> Tuple[str, str]:
@@ -163,19 +168,35 @@ def _process_one(
     output_path: Path,
 ) -> ClipOutcome:
     """裁剪 → 上传，返回单段结果（业务失败不抛）。"""
+    duration_ms = clip.end_media_ms - clip.start_media_ms
+    error = None
+    if duration_ms <= 0:
+        error = f"Invalid range: {clip.start_media_ms}, {clip.end_media_ms}"
+    elif duration_ms > _EXPORT_MAX_CLIP_MS:
+        error = f"Clip duration {duration_ms} ms exceeds max {_EXPORT_MAX_CLIP_MS} ms"
+    if error is not None:
+        return ClipOutcome(
+            start_media_ms=clip.start_media_ms, end_media_ms=clip.end_media_ms, success=False,
+            error_code=ERR_FFMPEG_FAILED, error=error,
+        )
+
     try:
-        clip_res = build_clip(run, clip, output_path, max_duration_ms=_EXPORT_MAX_CLIP_MS)
-    except ClipRangeOutOfBoundsError as e:
+        # 送标只吃 raw 原始画面，墙钟端点由 HLS 同一次选段返回。
+        clip_res = hls.export_clip(
+            run, hls.Track.RAW, hls.MediaRange(clip.start_media_ms, clip.end_media_ms),
+            output_path=output_path,
+        )
+    except hls.ExportNoSegments as e:
         return ClipOutcome(
             start_media_ms=clip.start_media_ms, end_media_ms=clip.end_media_ms, success=False,
             error_code=ERR_RANGE_OUT_OF_BOUNDS, error=str(e),
         )
-    except ClipRangeGapError as e:
+    except hls.ExportRangeGapError as e:
         return ClipOutcome(
             start_media_ms=clip.start_media_ms, end_media_ms=clip.end_media_ms, success=False,
             error_code=ERR_RANGE_GAP, error=str(e),
         )
-    except ClipBuildError as e:
+    except (hls.InitMissing, hls.ExportError) as e:
         return ClipOutcome(
             start_media_ms=clip.start_media_ms, end_media_ms=clip.end_media_ms, success=False,
             error_code=ERR_FFMPEG_FAILED, error=str(e),
@@ -218,12 +239,19 @@ class StepDownload:
 def export_step(run: RunIdentity, track: hls.Track) -> StepDownload:
     """把该 run 某轨全部落盘段 remux 成单个 mp4，返回产物与使用权（调用方在响应结束时释放锁）。
 
-    异常即 `step_exporter.export_track` 的三档：`StepExportNoSegments` / `StepExportInitMissing` /
+    异常分三档：`StepExportNoSegments` / `StepExportInitMissing` /
     `StepExportError`（前两者是它的子类，调用方先接子类）。失败也释放锁，文件交给 TTL。
     """
     job = exports.allocate()
     try:
-        result = export_track(run, track, output_path=job.file("output.mp4"))
+        try:
+            result = hls.export_track(run, track, output_path=job.file("output.mp4"))
+        except hls.ExportNoSegments as e:
+            raise StepExportNoSegments(str(e)) from e
+        except hls.InitMissing as e:
+            raise StepExportInitMissing(str(e)) from e
+        except hls.ExportError as e:
+            raise StepExportError(str(e)) from e
     except BaseException:
         job.close()
         raise
