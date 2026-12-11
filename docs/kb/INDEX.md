@@ -1,4 +1,4 @@
-> 更新时间：2026-11-30
+> 更新时间：2026-12-12
 > 依据来源：仓库专题、源码、配置和测试
 > 可信级别：当前行为以代码、配置和测试为准
 
@@ -14,8 +14,8 @@
 | 改任务起停、重连或换代 | [任务生命周期](BUSINESS_TASK_LIFECYCLE.md) · [运行编排](SERVICE_RUN_CONTROL.md) · [健康监控](SERVICE_HEALTH_MONITOR.md) |
 | 改包结构、依赖或导入 | [包分层与导入纪律](ARCHITECTURE_PACKAGE_LAYERS.md) |
 | 新增检测器、离线分割器或合规规则 | [检测标准](BUSINESS_DETECTION_STANDARDS.md) · [扩展点](DESIGN_EXTENSION_POINTS.md) · [推理服务](SERVICE_INFERENCE.md) |
-| 改队列、落盘或清理 | [并发与队列](DESIGN_CONCURRENCY_AND_QUEUES.md) · [存储层设计](DESIGN_STORAGE_LAYER.md) · [迟到写入](DESIGN_STALE_WRITES.md) |
-| 改回放、裁剪或送标 | [回放与送标业务](BUSINESS_TRACEBACK_AND_LAB.md) · [HLS 时间轴](DESIGN_HLS_TIMELINE.md) · [分段拼接](DESIGN_SEGMENT_CONCAT.md) |
+| 改队列、落盘或清理 | [并发与队列](DESIGN_CONCURRENCY_AND_QUEUES.md) · [存储层设计](DESIGN_STORAGE_LAYER.md) · [产物布局与导出回收](ARCHITECTURE_STORAGE_AND_SCHEMA.md) · [迟到写入](DESIGN_STALE_WRITES.md) |
+| 改回放、裁剪或送标 | [回放与送标业务](BUSINESS_TRACEBACK_AND_LAB.md) · [回放与媒体入口](SERVICE_TRACEBACK_MEDIA.md) · [HLS 时间轴](DESIGN_HLS_TIMELINE.md) · [分段拼接](DESIGN_SEGMENT_CONCAT.md) |
 | 查配置或排查运行故障 | [配置入口](SERVICE_CONFIG.md) · [运行配置字段](SERVICE_SETTINGS.md) · [可观测性](DESIGN_OBSERVABILITY.md) |
 
 ## 维护规则
@@ -35,7 +35,7 @@
 - [数据流](ARCHITECTURE_DATA_FLOW.md)追踪从 RTSP 到检测、渲染、录制及离线分析的交接。
 - [控制台架构](ARCHITECTURE_CONSOLE.md)说明页面职责、双轨回放和离线结果来源。
 - [API 路由接线](ARCHITECTURE_API_SURFACE.md)说明路由归属、中间件和下层依赖。
-- [存储与数据模型](ARCHITECTURE_STORAGE_AND_SCHEMA.md)说明平台库与盘上产物的边界、可见性和保留期。
+- [存储与数据模型](ARCHITECTURE_STORAGE_AND_SCHEMA.md)说明平台库、段索引与逐帧时间戳的边界，以及导出任务使用权和保留期。
 - [包分层与导入纪律](ARCHITECTURE_PACKAGE_LAYERS.md)说明依赖方向、资源归属和自动门禁。
 
 ## 逐服务说明
@@ -47,8 +47,8 @@
 - [录制服务](SERVICE_RECORDING.md)说明视频和检测结果何时进入落盘队列。
 - [告警服务](SERVICE_ALARM.md)说明告警归属、去重、上报和重试。
 - [健康监控](SERVICE_HEALTH_MONITOR.md)说明断流重连、放弃判据和拆除委托。
-- [回放与媒体](SERVICE_TRACEBACK_MEDIA.md)说明如何锁定 run、换算坐标和提供媒体。
-- [Lab 送标](SERVICE_LAB.md)说明按 run 裁剪、整段导出和外部上传。
+- [回放与媒体](SERVICE_TRACEBACK_MEDIA.md)说明轨道快照、raw 录像范围、媒体坐标、签名清单与受控文件交付。
+- [Lab 送标](SERVICE_LAB.md)说明裁剪与整轨导出的业务编排、外部上传，以及导出使用权的交接。
 - [网关与 MediaMTX](SERVICE_GATEWAY_MEDIAMTX.md)说明 HTTP 网关、RTSP 代理和流媒体进程的职责。
 - [服务配置](SERVICE_CONFIG.md)说明配置入口、作用域及跨模块参数联动。
 - [运行配置字段](SERVICE_SETTINGS.md)说明配置字段、覆盖顺序、端口和迁移要求。
@@ -63,5 +63,5 @@
 - [可观测性](DESIGN_OBSERVABILITY.md)说明如何用日志和指标定位积压、掉帧和吞吐问题。
 - [检测工作流](DESIGN_DETECTION_WORKFLOW.md)说明何时使用检测、时序规则或离线分析。
 - [项目扩展点](DESIGN_EXTENSION_POINTS.md)说明新增检测器、离线分割器或合规规则的接入方式。
-- [HLS 时间轴](DESIGN_HLS_TIMELINE.md)说明墙钟、媒体坐标、段发布与帧反查的约束。
+- [HLS 时间轴](DESIGN_HLS_TIMELINE.md)说明整数毫秒、轨道快照、索引发布和逐帧反查的约束。
 - [分段拼接](DESIGN_SEGMENT_CONCAT.md)说明如何选拼接方式、识别空壳和静默截短。

@@ -1,7 +1,7 @@
 # HLS 增加 `query_init`：init 的存在性判定收回域内
 
 > **变更状态**：生效中（2026-12-09）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_TRACEBACK_MEDIA](../kb/SERVICE_TRACEBACK_MEDIA.md)、[DESIGN_STORAGE_LAYER](../kb/DESIGN_STORAGE_LAYER.md)（2026-12-12）
 
 ## 概述
 

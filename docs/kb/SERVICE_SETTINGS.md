@@ -1,5 +1,5 @@
-> 更新时间：2026-11-20
-> 依据来源：app/settings.py、配置模板、网关及 Lab 实现、运行配置回归测试
+> 更新时间：2026-12-12
+> 依据来源：Settings、配置模板、网关、导出与清理实现及回归测试
 > 可信级别：以当前仓库代码、配置、测试为准
 
 # Settings 运行配置完整说明
@@ -73,6 +73,7 @@
 - 托管模式由 [worker](../../app/daemons/mediamtx/worker.py) 将内部 RTSP／RTP／RTCP 的 MTX_* 地址传给子进程，不依赖 shell 导出桥接。worker 支持空二进制路径只管理代理，外部 MediaMTX 必须能在内部目标端口提供服务。
 - HTTP／RTSP 共用访问配置，各自持有计数与封禁状态。gateway_enabled 仅控制访问检查，不控制 daemon 生命周期。白名单匹配地址字符串，不应填写 CIDR 网段。
 - 模型规则、录制、清理、健康监控配置继续位于各服务 YAML，参见 [SERVICE_CONFIG.md](SERVICE_CONFIG.md)。日志 dictConfig 固定为 config/logging.json；debug 控制数据库 SQL echo，与 log_level 的 root logger 级别不同。
+- `export_temp_dir` 只配置通用导出任务根；`enable_export_cleanup`、`export_ttl_seconds`、`export_cleanup_interval_seconds` 属于 `persistence_config.yaml` 的 `storage` 段，不能放入 Settings YAML。导出目录和回收策略分别由 [storage.exports](../../app/storage/exports.py) 与 [cleanup](../../app/daemons/cleanup/config.py) 读取，两个入口修改后均需重启。
 
 ### 已核验的空字符串加载限制
 
@@ -80,7 +81,7 @@
 
 ## 模块内部策略与升级迁移
 
-HTTP 宽松与绕过路径由 [app/gateway.py](../../app/gateway.py) 维护，不在运行配置中覆盖。Lab 导出使用 veryfast，单段最多 5 分钟、一次提交最多 30 分钟及 20 段；接口上限与实际校验共用 [Lab service](../../app/services/lab/service.py) 的内部常量。
+HTTP 宽松与绕过路径由 [app/gateway.py](../../app/gateway.py) 维护，不在运行配置中覆盖。Lab 接口上限与实际校验共用 [Lab service](../../app/services/lab/service.py) 的内部常量；FFmpeg 编码 preset 等执行策略由 [HLS 导出](../../app/storage/hls/_export.py) 持有，不由 Lab 另配。
 
 升级前从已有 YAML 删除以下字段，否则未知字段检查会拒绝加载：
 
@@ -88,6 +89,8 @@ HTTP 宽松与绕过路径由 [app/gateway.py](../../app/gateway.py) 维护，�
 - `lab_export_ffmpeg_preset`、`lab_export_max_clip_ms`、`lab_export_max_total_ms`、`lab_export_max_clips_per_submit`。
 
 这些字段对应的旧 `CLEANSIGHT_*` 环境变量不再生效。原先使用自定义值的部署需要先核对与代码默认策略的差异。本次不自动读取或修改实际配置。
+
+旧导出配置 `lab_export_temp_dir` 必须更名为 `export_temp_dir`，保留原路径值；环境变量对应改为 `CLEANSIGHT_EXPORT_TEMP_DIR`。旧 YAML 键会被拒绝，旧环境变量不再生效。默认根是 `.exports`，不会自动搬迁或额外扫描 `.lab_exports`。若旧根仍需回收，先用新字段显式指向旧根，待任务清理后再移除覆盖并重启。不要让旧导出进程与新回收器同时操作无租约的旧产物。目录与租约语义见 [存储架构](ARCHITECTURE_STORAGE_AND_SCHEMA.md#导出任务独立目录使用锁与独立-ttl)。
 
 旧 .env* 升级时先确认正确来源，将大写 CLEANSIGHT_* 键转为小写字段名并按模板填写单份 YAML；旧独立网关 INI／GATEWAY_* 不再加载。listen_port、target_port 分别迁为 mediamtx_proxy_port、mediamtx_internal_port，allowed_ips 迁为 gateway_allowed_ips，rate_limit 迁为 rtsp_rate_limit，其余共用策略改用 gateway_* 字段。
 

@@ -1,54 +1,52 @@
-> 更新时间：2026-11-29
-> 依据来源：代码分析
-> 可信级别：以当前仓库代码、配置、测试为准；旧 docs 仅作待核验参考
+> 更新时间：2026-12-12
+> 依据来源：当前回放、Lab、任务历史路由与服务及测试
+> 可信级别：以当前仓库代码、配置和测试为准
 
 # 追溯与 Lab 送标
 
-追溯和 Lab 共用 HLS 落盘结果，定位键是 `(task_id, step_id, 可选 run_id)`：回放、时间轴、送标、导出的单位都是一个 run，不带 `run_id` 时取该 step 最新可见 run。实现见 [SERVICE_TRACEBACK_MEDIA.md](SERVICE_TRACEBACK_MEDIA.md) 与 [SERVICE_LAB.md](SERVICE_LAB.md)。
+追溯和 Lab 共用 HLS 录像，入口以 `(task_id, step_id, 可选 run_id)` 定位。回放、时间轴、送标和下载都只针对一个 run，不跨步骤或运行聚合；不带 `run_id` 时取该步骤最新可见 run，不因其缺 raw 而回退到更早的录像。
+[run 解析](../../app/routers/utils/runs.py) · [回放服务](SERVICE_TRACEBACK_MEDIA.md) · [Lab 服务](SERVICE_LAB.md)
 
-## 播放器里定位用媒体坐标，要保存的时刻落墙钟
+## 播放器定位用媒体坐标，持久溯源用墙钟
 
-同一条轨上并存墙钟（段文件名里的采集时刻，断流有宽度）与媒体坐标（Σ EXTINF，即 `<video>.currentTime`，断流宽度为零），混用会静默算错；换算要读清单，只有后端做得了。定义见 [SERVICE_TRACEBACK_MEDIA.md](SERVICE_TRACEBACK_MEDIA.md)「两套坐标：墙钟与媒体轴」。
+墙钟表示帧的采集时刻，断流有宽度；媒体坐标按该轨已发布段的整数时长累计，断流在播放器中压缩为一个断点。两轨独立切段，媒体坐标只对所选轨成立。
 
-- 进度条、告警标记、seek、裁剪区间一律用媒体坐标。
-- 离开本次请求还要保存的时刻（审计、落库、素材命名）一律用墙钟——媒体刻度依赖当前段集合，段增删后同一刻度指向另一帧。
+- 进度条、告警标记、seek 和裁剪区间使用媒体坐标。
+- 审计、落库和上传素材命名使用墙钟；媒体刻度依赖对应 run、轨道及段集合。
+- 后端以轨道快照构建时间轴，浏览器用生成的清单在双轨之间做墙钟换算。不能用“首段墙钟 + 播放时间”跨过断流定位。
 
-## 告警定位回放由 playlist + timeline 两个端点组合完成
+[时间轴设计](DESIGN_HLS_TIMELINE.md) · [回放路由](../../app/routers/traceback.py) · [浏览器清单换算](../../app/static/console/api/playlist.js)
 
-后端没有按 `alarm_id` 取证据或解析位置的端点。流程：
+## 告警定位由回放清单与时间轴共同完成
 
-1. 从告警来源（`GET /task/{task_id}/alarms` 或实时推送）拿到 `(task_id, step_id, detected_at)`，链路不查 `source_ip`。
-2. `GET /traceback/task/{task_id}/playlist.m3u8?step_id=&track=[&run_id=]` 播放该 step 的一个 run。
-3. `GET /traceback/task/{task_id}/timeline?step_id=&track=[&run_id=]` 返回该 run 存续期 `[run_id, 下一个 run_id)` 内的告警，每条带墙钟 `ts_ms` 与媒体刻度 `media_offset_ms`，前端按后者落标记、跳转。
-4. 媒体 URL 都是 HMAC token，锁定签发时解析的 run，不暴露文件系统路径。
+后端没有按 `alarm_id` 单独取证据的入口。调用方从告警取得任务、步骤和发生时刻，解析并固定 run 后，请求该 run 的清单和所选轨时间轴。清单中的媒体 URL 使用签名领域身份，固定签发时的 run，不暴露磁盘路径。
 
-DB 告警没有 run 维度，靠 run 存续区间归属。同 step 重跑后旧 run 仍可点名回放，直到随 step 被 TTL 回收。
+平台库告警没有 run 维度，后端以 run 存续区间 `[run_id, 下一个 run_id)` 归属事件，再把墙钟映射到所选轨媒体刻度。告警不按 raw 录像范围截断；落入空洞时可吸附到下一段，超出轨道时贴边。旧 run 可以点名回放，直到被 step 保留期回收。
+[追溯 API](../api/traceback.md) · [告警查询与投影](../../app/routers/traceback.py) · [媒体访问](SERVICE_TRACEBACK_MEDIA.md#媒体访问按签名身份查询已发布资源)
 
-## 回放与时间轴只覆盖一个 step 的一个 run
+## raw 决定录像范围，所选轨决定播放轴
 
-`step_id` 必填，不跨 step、不跨 run 聚合（两次之间可隔任意长时间，聚合区间对应不到可播放的东西）。
+- 已发布段集合和时长以每轨段索引为准；在途或孤儿媒体文件不进入回放与导出。
+- 历史任务仅收录最新可见 run 中有 raw 段的步骤，展示范围也取 raw。processed 仍可独立播放，但不扩张录像范围。
+- 时间轴的 `duration_ms` 是 raw 墙钟跨度，`media_duration_ms` 是所选轨媒体时长，两者不能相减来推断断流。断流用后端同轨统计的 `gap_total_ms`；接口不返回逐缺口列表。
+- 缺 raw 时录像范围为零，processed 的播放轴仍可返回；缺所选轨时媒体时长与告警媒体偏移为零。点名 run 不存在时返回未找到，不点名且无可见 run 时，各端点按自身契约处理空数据。
+- 平台库不可用时，时间轴仍返回磁盘录像信息，告警列表退化为空。
 
-- 段与时长只认写入侧清单的 EXTINF，在途段天然被滤掉。
-- timeline 的 `duration_ms`（双轨并集墙钟跨度）与 `media_duration_ms`（单轨 Σ EXTINF）不同尺；断流总时长只能用后端给的 `gap_total_ms`，不能拿两者相减。
-- DB 不可用时 timeline 退化为空事件、仍返回时长，不 503。
-- 点名的 run 不存在（写错或已被 TTL 回收）→ 404；不点名且无可见 run → playlist 404、timeline 全 0。
+[历史任务](../../app/routers/task.py) · [回放时间轴](../../app/routers/traceback.py) · [历史 API](../api/task.md) · [追溯 API](../api/traceback.md)
 
-## Lab 送标：从 raw 轨裁媒体区间，逐段推给 Label Studio
+## Lab 送标使用 raw 区间，逐段上传
 
-操作员在控制台回放工作台选定一个 run，在 raw 轨上选取互不重叠的媒体区间。后端把区间换成墙钟，裁成 mp4 并逐段上传 Label Studio。页面入口与双轨回放见 [ARCHITECTURE_CONSOLE.md](ARCHITECTURE_CONSOLE.md)。
+操作员在控制台固定一个 run，并在 raw 轨上选取互不重叠的媒体区间。processed 可查看，但送标素材使用原始画面。后端调用 HLS 从同一次选段得到成片和墙钟端点，再逐段上传 Label Studio。
 
-- 只裁 raw 轨：标注要原始画面。processed 可切换查看，但不可打点。
-- 跨越真实录制停顿（相邻段墙钟间隙 > 0.5 s）的区间拒裁（`range_gap`）。
-- 单段时长、单次总时长、单次 clip 数各有上限（`app/services/lab/service.py` 的 `submit_limits()`）。
-- 单段失败不影响其他段：HTTP 仍 200，每段带 `success` / `error_code` 与墙钟区间。
-- clip 不带元数据（LS 忽略 multipart 非文件字段），素材侧溯源只剩文件名里的墙钟区间。后端职责止于推 clip，不负责导出标注或转训练集。
-- LS url 与默认 project_id 可在页面改并持久化；token 只来自 env。
-- 任务列表可设 `task_source=storage`。选择 `db` 时先查磁盘候选，平台库不可用时退回磁盘列表。
-- `/label-probs` 返回离线分割模型的逐帧类别概率（媒体刻度），供工作台绘图；离线规则从同一 run 的落盘概率读取。
+- 跨真实录制停顿的区间拒绝导出，判据统一来自 HLS 时间轴；单段时长、单次总时长和数量上限属于 Lab 业务策略。
+- 区间尾超出轨道时按实际媒体时长截断。预期的单段失败写入该段结果，后续片段继续处理；具体错误码以 API 契约为准。
+- Label Studio 素材名包含片段序号与墙钟起止，用于标注端溯源；后端职责止于上传片段，不负责导出标注或转换训练集。
+- Label Studio 地址和默认项目可通过页面修改并持久化，凭证由部署配置提供。任务来源选择数据库时，先按磁盘候选过滤，数据库不可用再退回磁盘列表。
+- 离线逐帧概率按同一 run 的所选轨媒体轴投影，供工作台绘图；合规规则读取对应 run 的落盘概率。
 
-## 代码来源
+[Lab 服务](../../app/services/lab/service.py) · [Lab 路由](../../app/routers/lab.py) · [Lab API](../api/lab.md) · [控制台](ARCHITECTURE_CONSOLE.md)
 
-- `app/routers/traceback.py`、`app/routers/media.py`、`app/routers/lab.py`
-- `app/routers/utils/runs.py`、`app/routers/utils/media_token.py`
-- `app/storage/hls/`、`app/storage/runs.py`、`app/services/utils/media_timeline.py`
-- `app/services/lab/`、`app/db/alarms.py`
+## 导出产物有独立使用期与保留期
+
+编码、上传和下载传输期间，导出任务持有使用锁；任务结束后释放锁，由后台按 TTL 回收。失败排查目录也会到期，`keep_artifacts_on_failure` 仅决定是否回显目录。重试会创建新任务，不重开已经关闭的目录。
+[导出任务生命周期](SERVICE_LAB.md#使用权覆盖编码上传与完整响应) · [存储布局与保留期](ARCHITECTURE_STORAGE_AND_SCHEMA.md)

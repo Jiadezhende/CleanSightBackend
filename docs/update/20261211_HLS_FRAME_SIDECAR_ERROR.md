@@ -1,7 +1,7 @@
 # 原始帧读取：缺 sidecar 显式失败
 
 > **变更状态**：生效中（2026-12-11）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [DESIGN_HLS_TIMELINE](../kb/DESIGN_HLS_TIMELINE.md)、[ARCHITECTURE_STORAGE_AND_SCHEMA](../kb/ARCHITECTURE_STORAGE_AND_SCHEMA.md)（2026-12-12）
 
 ## 概述
 

@@ -1,7 +1,7 @@
 # HLS 导出域（阶段 1）：整轨 / 区间导出与 VOD 格式入域
 
 > **变更状态**：生效中（2026-12-09）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [DESIGN_HLS_TIMELINE](../kb/DESIGN_HLS_TIMELINE.md)、[DESIGN_SEGMENT_CONCAT](../kb/DESIGN_SEGMENT_CONCAT.md)、[SERVICE_LAB](../kb/SERVICE_LAB.md)（2026-12-12）
 
 ## 概述
 

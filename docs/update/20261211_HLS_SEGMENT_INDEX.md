@@ -1,7 +1,7 @@
 # HLS 段索引与整数毫秒模型
 
 > **变更状态**：生效中（2026-12-11）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [ARCHITECTURE_STORAGE_AND_SCHEMA](../kb/ARCHITECTURE_STORAGE_AND_SCHEMA.md)、[DESIGN_HLS_TIMELINE](../kb/DESIGN_HLS_TIMELINE.md)、[DESIGN_STORAGE_LAYER](../kb/DESIGN_STORAGE_LAYER.md)（2026-12-12）
 
 ## 概述
 

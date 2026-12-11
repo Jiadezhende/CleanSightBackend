@@ -1,7 +1,7 @@
 # 录像时间范围统一以 raw 为基准
 
 > **变更状态**：生效中（2026-12-11）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_TRACEBACK_MEDIA](../kb/SERVICE_TRACEBACK_MEDIA.md)、[BUSINESS_TRACEBACK_AND_LAB](../kb/BUSINESS_TRACEBACK_AND_LAB.md)、[ARCHITECTURE_API_SURFACE](../kb/ARCHITECTURE_API_SURFACE.md)（2026-12-12）
 
 ## 概述
 

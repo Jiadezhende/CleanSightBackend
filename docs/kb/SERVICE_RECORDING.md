@@ -1,5 +1,5 @@
-> 更新时间：2026-11-29
-> 依据来源：代码分析
+> 更新时间：2026-12-12
+> 依据来源：录制服务、HLS 写入与录制回归测试
 > 可信级别：以当前仓库代码、配置、测试为准；旧 docs 仅作待核验参考
 
 # Recording Service（录制落盘）
@@ -8,15 +8,17 @@
 
 ```text
 app/services/recording/   编排：何时拉、顺序、失败怎么办
-app/storage/hls/          格式：段文件名、m3u8、fMP4 字节、sidecar、编解码
+app/storage/hls/          格式：段键、JSONL 段索引、fMP4 字节、逐帧时间戳、编解码
 app/storage/inference/    格式：detections.jsonl 的 record 形状与追加
 ```
 
-数据层不持锁，「同一 `(run, track)` 的段写串行」「同一 run 的 detections 追加串行」都由本服务的队列保证（数据层见 [DESIGN_STORAGE_LAYER.md](DESIGN_STORAGE_LAYER.md)、[DESIGN_HLS_TIMELINE.md](DESIGN_HLS_TIMELINE.md)）。换代隔离不归本服务：一次 run 一个目录，由 `run_control` 在锁内经 `runs.allocate` 分配。
+HLS 与检测写入不在数据层持锁，「同一 `(run, track)` 的段写串行」「同一 run 的 detections 追加串行」都由本服务的队列保证（数据层见 [DESIGN_STORAGE_LAYER.md](DESIGN_STORAGE_LAYER.md)、[DESIGN_HLS_TIMELINE.md](DESIGN_HLS_TIMELINE.md)）。换代隔离不归本服务：一次 run 一个目录，由 `run_control` 在锁内经 `runs.allocate` 分配。
 
 ## 调用点与 run 归属
 
 sweeper 调 `collect_from(sess)` 拉整段和检测缓冲。RunControlService 拆除时调用 `flush_residual(sess)` 排空，健康监控断流时调用 `flush_residual(sess, until_ts=fence)` 切出栅栏前的录像帧。两种 flush 都排空 detections，拆除时必须在 session 关闭前完成。段任务与检测任务只保存 `sess.info.run` 及帧，入队后由队列线程写盘。
+
+段任务显式携带 `hls.Track` 与原始帧，录制层不提前推导文件名或毫秒段键。队列标签中的 `@ts_s=` 是首帧原始浮点秒的 repr；真正段键由 [HLS 写侧](../../app/storage/hls/_write.py) 精确向下取整，写入成功日志再记录文件名。标签里的秒值不能按毫秒段键解析。见 [录制实现](../../app/services/recording/service.py) 与 [标签回归](../../tests/test_recording_service.py)。
 
 ## 生命周期：recording 在 inference 外层，停机残段也能落盘
 
@@ -43,7 +45,7 @@ run 目录已被 TTL 回收时，写口抛 `FileNotFoundError`（写者不建 ru
 
 **单段吞吐**：段写是单消费线程，只能靠把单段做快来扛多路——`insert_segment` 让帧经 stdin 一次编码成 fMP4（[DESIGN_HLS_TIMELINE.md](DESIGN_HLS_TIMELINE.md)），640×480、300 帧单段约 0.22 s，串行吞吐约 1333 帧/s（Windows 本地实测），15 路需求 raw 450 + processed 225 = 675 帧/s。不达标时的储备方案是按 task 分片并行，须另证不破坏 run 内顺序。
 
-**失败不重试**：`_write` / `_write_detections` 各只调一次 `hls.insert_segment` / `inference.append_detections`，异常由 `SerialTaskQueue._execute` 记 error 吞掉。`insert_segment` 最后才登记清单条目，重试可能写出重复条目、毁掉整个 run 的回放；`append_detections` 纯追加，重试会写出重复帧；会抛的失败（ffmpeg 缺失、盘满、权限、run 已回收）都不是瞬时的。丢一段 ≈ 丢 10 s 录像，比写坏整个 run 便宜（判据见 [DESIGN_FAULT_TOLERANCE.md](DESIGN_FAULT_TOLERANCE.md)）。
+**失败不重试**：`_write` / `_write_detections` 各只调一次 `hls.insert_segment` / `inference.append_detections`，异常由 `SerialTaskQueue._execute` 记 error 吞掉。HLS 最后追加 JSONL 段索引作为发布点；登记失败可能留下媒体文件，同段键再次写入会被 `SegmentExists` 拒绝，不能把残留文件当作幂等成功。检测写入是纯追加，盲重试可能重复帧。当前队列选择丢弃失败批次，不负责修复索引或判断可重试性。发布和失败边界见 [存储层设计](DESIGN_STORAGE_LAYER.md) 与 [容错设计](DESIGN_FAULT_TOLERANCE.md)。
 
 ## Sweeper 只提供节拍
 

@@ -1,5 +1,5 @@
-> 更新时间：2026-11-29
-> 依据来源：代码分析
+> 更新时间：2026-12-12
+> 依据来源：存储、录制、清理实现与存储回归测试
 > 可信级别：以当前仓库代码、配置、测试为准
 
 # 存储与 Schema
@@ -11,7 +11,7 @@
 - [app/types](../../app/types/) 定义跨层内存契约。共享的运行身份 `RunIdentity` 由任务、step、run 三部分组成，路径由数据层解析。
 - [app/db](../../app/db/) 定义平台表的只读 ORM 和查询。HTTP 的请求与响应 DTO 由路由持有，端点契约见 [API 文档](../api/README.md)。
 - **帧级检测同型**。`FrameDetection` 承载同一捕获帧的各检测器输出，分辨率来自该帧并随记录落盘。历史记录可能缺分辨率，由消费方按策略契约处理。在线写回时使用的 Session、失败原因和检测器级元数据不进入盘上格式。见 [帧检测类型](../../app/types/detection.py)、[检测记录编解码](../../app/storage/inference/_detection.py)。
-- **时序事实使用帧捕获墙钟**。`ts`、`start` 和 `end` 为 epoch 浮点秒，与检测及 raw 索引同源。跨产物精确对齐保留原值，HTTP 对外的整数毫秒是另一边界。`producer` 标识事实来源，`meta` 只载观测量。见 [时序类型](../../app/types/temporal.py)。
+- **时序事实使用帧捕获墙钟**。`ts`、`start` 和 `end` 为 epoch 浮点秒，与检测及 raw 逐帧时间戳同源。跨产物精确对齐保留原值，段索引与 HTTP 对外的整数毫秒是另一边界。`producer` 标识事实来源，`meta` 只载观测量。见 [时序类型](../../app/types/temporal.py)。
 
 ## 平台数据库（`app/db/`）只读
 
@@ -23,11 +23,11 @@
 
 ```text
 {storage_base_dir}/{task_id}/{step_id}/{run_id}/
-  hls/        各轨 init、fMP4 段、LIVE 清单、raw 段的逐帧时间索引
+  hls/        各轨 init、fMP4 段、JSONL 段索引、raw 逐帧时间戳
   inference/  检测、时序、类别概率、离线告警和策略缓存
 ```
 
-step 下只有数字命名的 run 目录，run 下只放域目录。存储根还包含回收区和 Lab 管理的临时件与运行配置。[域定位](../../app/storage/utils/root.py) 解析存储根及域名，只有 [run 分配](../../app/storage/runs.py) 可建 run 目录。Lab 产物生命周期见 [Lab 服务](SERVICE_LAB.md)。
+step 下只有数字命名的 run 目录，run 下只放域目录。存储根还包含 `.trash/` 回收区、默认导出根 `.exports/` 和 `lab_runtime_config.json`；导出根可独立配置。[域定位](../../app/storage/utils/root.py) 解析存储根及域名，只有 [run 分配](../../app/storage/runs.py) 可建 run 目录。HLS 路径计算不建目录，写入方只创建域一级及暂存目录，不补建已回收的 run。
 
 ### run：分配、查询、可见性（`app/storage/runs.py`）
 
@@ -36,11 +36,23 @@ step 下只有数字命名的 run 目录，run 下只放域目录。存储根还
 - 跨多次读取时固定同一 run。存续期为自身至下一个已分配 run 的半开区间，时间单位是墙钟毫秒，用于将平台告警归到该次运行。参见 [run 查询](../../app/storage/runs.py)、[媒体回放](SERVICE_TRACEBACK_MEDIA.md)。
 - [跨域任务枚举](../../app/storage/tasks.py) 的最近活动按最大 run ID 排序，可见性由 run 层另外判断。
 
-### `hls/`：播放产物
+### `hls/`：段索引是播放产物的真源
 
-- [录制服务](../../app/services/recording/service.py) 写 raw、processed 两条独立轨，各有 init、fMP4 段和 LIVE 清单。写侧先尝试索引，再就位媒体文件，最后登记清单。段集合与时长由清单给出，未登记文件不进入时间轴和回放。
-- 段名中的墙钟毫秒向下取整，保证段名时间不超过首帧。在媒体轴上，清单的 `EXTINF` 才是已登记段的时长。墙钟轴包含断流，媒体轴由段顺序与时长展开。参见 [HLS 时间轴](DESIGN_HLS_TIMELINE.md)。
-- raw 轨的 `.idx` 存逐帧 float64 墙钟秒，保留捕获原值。离线 Worker 通过 [读帧入口](../../app/services/inference/offline/worker.py) 提供 raw 帧，供 [DINOv2 Concat](../../app/services/inference/offline/segmentation/impl/clean_dinov2_concat/segmenter.py) 按检测时间戳匹配。processed 轨面向渲染回放，没有此索引。
+| 产物 | 格式与职责 |
+| --- | --- |
+| `{track}_init.mp4` | raw、processed 各自的 codec init，同轨复用首份。 |
+| `{track}_segment_{start_ms}.mp4` | 已编码 fMP4 fragment；段键由 HLS 写侧将首帧墙钟秒精确向下取整到毫秒。 |
+| `{track}_segments.jsonl` | 按发布顺序追加，每行只含非负整数 `start_ms`、`duration_ms`；顺序即播放顺序。 |
+| `raw_segment_{start_ms}.timestamps.f64` | 按帧序保存原始 float64 墙钟秒，与检测记录精确对应；processed 不写此文件。 |
+| `.stage_{track}_{start_ms}/` | 单段编码与 tfdt 修补的同卷暂存区，由写入方管理。 |
+
+[录制服务](../../app/services/recording/service.py) 提交帧，HLS [写入口](../../app/storage/hls/_write.py) 先编码及修补，再尝试写 raw 逐帧时间戳、就位 init 与段文件，最后追加段索引。索引登记是发布点；登记失败可能留下未发布的媒体文件，读侧不会靠扫目录补入它们。
+
+[`query_track`](../../app/storage/hls/_read.py) 一次读取索引，返回不可变 `TrackMeta`，保留索引顺序并计算墙钟范围、媒体时长和断流总量。缺索引表示空轨；坏行、字段或重复段键抛 `SegmentIndexCorrupt`，不能当空轨继续。文件存在性在媒体交付时由 `query_segment`、`query_init` 检查。段索引格式见 [编解码](../../app/storage/hls/_segment_index.py)。
+
+常驻存储不再写 LIVE m3u8。浏览器与导出所需的 VOD 由 HLS 按需生成，`EXTINF` 是整数毫秒时长在清单边界的秒表示。墙钟轴包含断流，媒体轴由索引顺序与时长展开，见 [HLS 时间轴](DESIGN_HLS_TIMELINE.md)。
+
+逐帧时间戳写失败只告警，视频仍可发布；[`iter_frames`](../../app/storage/hls/_decode.py) 读取选中 raw 段时，缺失或空时间戳文件会显式抛 `FrameTimestampsMissing`。离线 Worker 通过此入口提供 raw 帧，供 [DINOv2 Concat](../../app/services/inference/offline/segmentation/impl/clean_dinov2_concat/segmenter.py) 按检测时间戳匹配。旧 m3u8 索引与 `.idx` 没有运行时兼容读路径。
 
 ### `inference/`：推理产物
 
@@ -60,3 +72,11 @@ step 下只有数字命名的 run 目录，run 下只放域目录。存储根还
 
 - [清理 daemon](../../app/daemons/cleanup/) 扫描数字 task 和 step，按配置的 TTL 原子移走过期 step，之后清理回收区。rename 失败时原目录保留，后续重试。不兼容旧平铺布局，残留随 step 回收。
 - 当前 TTL 依据 step 目录 mtime。在正常运行路径上，分配新 run 会更新时间，写段或写检测不会。清理不核对任务状态，活跃 run 不免疫。缩短 TTL 或延长连续运行时间时，需核对两者的边界。见 [保留配置](../../config/persistence_config.yaml) 和 [TTL 测试](../../tests/test_storage_cleanup_ttl.py)。
+
+### 导出任务：独立目录、使用锁与独立 TTL
+
+[`storage.exports`](../../app/storage/exports.py) 分配 `{export_root}/{uuid}/`，默认根是 `{storage_base_dir}/.exports`，覆盖入口为 Settings 的 `export_temp_dir`。每个任务创建并独占锁定 `.lease`；调用方必须在编码、上传或下载响应结束后关闭任务。关闭只刷新租约时间戳并释放锁，不删除文件；已关闭任务不能重开，重试应分配新任务。
+
+[`CleanupWorker`](../../app/daemons/cleanup/worker.py) 的导出扫描独立于 step 扫描。它只回收过期且未持锁的任务，取得锁后重新读取租约时间；进程异常退出由操作系统释放锁。残留的旧命名导出文件和无租约任务按 mtime 回收，链接、junction 及未知条目跳过。导出回收区位于导出根下的 `.trash/`，自定义根也能同卷移走后删除。
+
+成功、失败与中断的任务产物均按此机制回收，Lab 不再自行删除或在下一次导出时触发清扫。租约只保护导出任务文件，不保护源录像免于 step TTL 回收。开关、保留期与扫描周期归 [清理配置](SERVICE_CONFIG.md#录制与导出清理分开配置)，用例见 [导出回收测试](../../tests/test_export_cleanup.py)；响应持锁边界见 [Lab 服务](SERVICE_LAB.md)。

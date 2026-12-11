@@ -1,7 +1,7 @@
 # Lab 导出退化为模块函数
 
 > **变更状态**：生效中（2026-12-09）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_LAB](../kb/SERVICE_LAB.md)、[ARCHITECTURE_PACKAGE_LAYERS](../kb/ARCHITECTURE_PACKAGE_LAYERS.md)（2026-12-12）
 
 ## 概述
 

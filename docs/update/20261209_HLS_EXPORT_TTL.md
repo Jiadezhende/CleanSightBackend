@@ -1,7 +1,7 @@
 # HLS 导出与统一 TTL 回收
 
 > 变更状态：生效中
-> 知识库：待沉淀
+> **知识库**：已沉淀 → [ARCHITECTURE_STORAGE_AND_SCHEMA](../kb/ARCHITECTURE_STORAGE_AND_SCHEMA.md)、[SERVICE_LAB](../kb/SERVICE_LAB.md)、[SERVICE_CONFIG](../kb/SERVICE_CONFIG.md)（2026-12-12）
 
 ## 本批改动
 

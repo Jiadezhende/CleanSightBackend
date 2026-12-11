@@ -1,7 +1,7 @@
 # 通用导出目录与配置去除 Lab 命名
 
 > **变更状态**：生效中（2026-12-12）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [ARCHITECTURE_STORAGE_AND_SCHEMA](../kb/ARCHITECTURE_STORAGE_AND_SCHEMA.md)、[SERVICE_SETTINGS](../kb/SERVICE_SETTINGS.md)、[SERVICE_CONFIG](../kb/SERVICE_CONFIG.md)（2026-12-12）
 
 ## 改动
 

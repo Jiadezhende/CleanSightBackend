@@ -1,7 +1,7 @@
 # HLS 导出域（阶段 3）：清理收口，导出 / VOD / 断流判定各只剩一处实现
 
 > **变更状态**：生效中（2026-12-09）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [DESIGN_HLS_TIMELINE](../kb/DESIGN_HLS_TIMELINE.md)、[DESIGN_STORAGE_LAYER](../kb/DESIGN_STORAGE_LAYER.md)、[SERVICE_LAB](../kb/SERVICE_LAB.md)（2026-12-12）
 
 ## 概述
 

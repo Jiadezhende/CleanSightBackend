@@ -1,7 +1,7 @@
 # 视频领域模型：公开面清理与文档收口
 
 > **变更状态**：生效中（2026-12-11）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [ARCHITECTURE_PACKAGE_LAYERS](../kb/ARCHITECTURE_PACKAGE_LAYERS.md)、[DESIGN_STORAGE_LAYER](../kb/DESIGN_STORAGE_LAYER.md)、[ARCHITECTURE_API_SURFACE](../kb/ARCHITECTURE_API_SURFACE.md)（2026-12-12）
 
 ## 概述
 

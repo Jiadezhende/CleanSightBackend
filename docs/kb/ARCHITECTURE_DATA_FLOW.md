@@ -1,4 +1,4 @@
-> 更新时间：2026-11-29
+> 更新时间：2026-12-12
 > 依据来源：代码分析
 > 可信级别：以当前仓库代码、配置、测试为准；旧 docs 仅作待核验参考
 
@@ -23,7 +23,7 @@ dispatcher 捕获的 session 留在父进程，写回时从帧上取出并清空
 
 ## 录制按 run 写到两条队列
 
-sweeper 每秒遍历注册表，拉 `RAW` 与 `PROCESSED` 的整段及当前 `DETECTIONS`。HLS 和 `detections.jsonl` 各有一个消费线程。断流进入重连与恢复出帧时按同一墙钟栅栏 flush，拆除时全排空。录制的取帧锁覆盖取走到入队，队列维持各自的写入顺序。HLS 产物包括清单、fMP4 与逐帧 ts 索引。详见 [录制服务](SERVICE_RECORDING.md)。
+sweeper 每秒遍历注册表，拉 `RAW` 与 `PROCESSED` 的整段及当前 `DETECTIONS`。HLS 和 `detections.jsonl` 各有一个消费线程。断流进入重连与恢复出帧时按同一墙钟栅栏 flush，拆除时全排空。录制的取帧锁覆盖取走到入队，队列维持各自的写入顺序。HLS 发布 fMP4 与 init，raw 另存逐帧时间戳，最后追加 JSONL 段索引；浏览器和导出所需的 VOD 清单由已发布段按需生成。详见 [录制服务](SERVICE_RECORDING.md) 与 [HLS 写入](../../app/storage/hls/_write.py)。
 
 ## 离线分析通过同一个 run 的产物衔接
 

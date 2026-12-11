@@ -1,7 +1,7 @@
 # HLS 导出：临时目录、无覆盖发布与清理所有权
 
 > **变更状态**：生效中（2026-12-11）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [DESIGN_STORAGE_LAYER](../kb/DESIGN_STORAGE_LAYER.md)、[DESIGN_SEGMENT_CONCAT](../kb/DESIGN_SEGMENT_CONCAT.md)、[SERVICE_LAB](../kb/SERVICE_LAB.md)（2026-12-12）
 
 ## 概述
 

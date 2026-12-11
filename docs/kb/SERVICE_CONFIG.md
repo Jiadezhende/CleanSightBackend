@@ -1,5 +1,5 @@
-> 更新时间：2026-11-29
-> 依据来源：代码分析
+> 更新时间：2026-12-12
+> 依据来源：Settings、各服务配置加载器、清理调度与回归测试
 > 可信级别：以当前仓库代码、配置、测试为准
 
 # Configuration Service
@@ -33,6 +33,19 @@
 - [拉流](../../config/stream_config.yaml)定义解码尺寸等参数。[会话](../../config/client_config.yaml)沿用文件名 `client_config.yaml`，由 [session loader](../../app/services/session/config.py) 读取，用于会话帧尺寸配置。
 - [录制](../../config/recording_config.yaml)配置队列与巡扫周期，段长由 Settings 派生。[持久化](../../config/persistence_config.yaml)分开配置告警队列和过期清理。[健康检查](../../config/health_monitor_config.yaml)配置重连与清理。
 - [Gateway](SERVICE_GATEWAY_MEDIAMTX.md) 的部署开关、白名单和配额来自 Settings。HTTP 与 RTSP 分别计数，HTTP 路由分档在[网关源码](../../app/gateway.py)。
+
+## 录制与导出清理分开配置
+
+[`CleanupConfig`](../../app/daemons/cleanup/config.py) 读取 `config/persistence_config.yaml` 的 `storage` 段，首次加载后缓存，修改需重启。告警配置在同文件的 `alarm` 段，互不混用。
+
+| 清理对象 | 开关 | 保留期与扫描周期 | 时间依据 |
+| --- | --- | --- | --- |
+| 已落盘的 step | `enable_cleanup` | `cleanup_days`、`cleanup_interval_seconds` | step 目录 mtime，不检查平台任务状态；活跃 run 不免疫。 |
+| 通用导出任务 | `enable_export_cleanup` | `export_ttl_seconds`、`export_cleanup_interval_seconds` | 任务 `.lease` 时间戳与使用锁；持锁任务跳过，关闭任务刷新时间。 |
+
+两组开关独立：关闭录像清理不会关闭导出清理，任一开启就由 [lifespan](../../app/daemons/cleanup/__init__.py) 启动同一个 worker，各按自己的周期调度。导出清理默认启用，默认值以 [配置类](../../app/daemons/cleanup/config.py) 为准，部署文件以 [persistence_config.yaml](../../config/persistence_config.yaml) 为准；关闭导出回收会记录产物累积警告。
+
+导出扫描根与分配根都经 [`storage.exports.root_path`](../../app/storage/exports.py) 读取 Settings 的 `export_temp_dir`，空值使用存储根下的 `.exports`。该字段不属于 persistence YAML；清理开关也不属于 Settings。根目录、使用权及回收区边界见 [存储架构](ARCHITECTURE_STORAGE_AND_SCHEMA.md#导出任务独立目录使用锁与独立-ttl)，独立调度与持锁保护见 [回收测试](../../tests/test_export_cleanup.py)。
 
 ## 日志配置
 

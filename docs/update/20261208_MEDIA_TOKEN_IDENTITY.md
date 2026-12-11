@@ -1,7 +1,7 @@
 # 媒体 token 载荷改用领域身份（协议 + 两个路由）
 
 > **变更状态**：生效中（2026-12-08）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_TRACEBACK_MEDIA](../kb/SERVICE_TRACEBACK_MEDIA.md)、[ARCHITECTURE_API_SURFACE](../kb/ARCHITECTURE_API_SURFACE.md)（2026-12-12）
 
 ## 概述
 

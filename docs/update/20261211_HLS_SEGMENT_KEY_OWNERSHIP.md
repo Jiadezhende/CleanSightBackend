@@ -1,7 +1,7 @@
 # 段键时间转换归 HLS 写入侧
 
 > **变更状态**：生效中（2026-12-11）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [DESIGN_HLS_TIMELINE](../kb/DESIGN_HLS_TIMELINE.md)、[SERVICE_RECORDING](../kb/SERVICE_RECORDING.md)、[ARCHITECTURE_PACKAGE_LAYERS](../kb/ARCHITECTURE_PACKAGE_LAYERS.md)（2026-12-12）
 
 ## 背景与改动
 

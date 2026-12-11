@@ -1,7 +1,7 @@
 # HLS 导出域（阶段 2）：Lab 两条导出路径与 traceback 改接 HLS
 
 > **变更状态**：生效中（2026-12-09）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_TRACEBACK_MEDIA](../kb/SERVICE_TRACEBACK_MEDIA.md)、[SERVICE_LAB](../kb/SERVICE_LAB.md)（2026-12-12）
 
 ## 概述
 

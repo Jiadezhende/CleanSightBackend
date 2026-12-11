@@ -1,7 +1,7 @@
 # 缺 init 的错误文案去掉文件名，路由不再调用 `init_path().name`
 
 > **变更状态**：生效中（2026-12-09）
-> **知识库**：待沉淀
+> **知识库**：已沉淀 → [SERVICE_TRACEBACK_MEDIA](../kb/SERVICE_TRACEBACK_MEDIA.md)（2026-12-12）
 
 ## 概述
 
