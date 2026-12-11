@@ -20,8 +20,8 @@ demuxer 解析"这件事；两者互补，都要跑。
     T4  临时清单不进素材目录：两次导出后 hls/ 下没有多出条目
     T5  已有目标拒绝覆盖：文件内容不变
     T6  区间跨断流拒绝：不启动 ffmpeg
-    T7  同一素材并发导出：各自独立清单，互不干扰
-    T8  执行失败保留：损坏 init → 明确异常、同目录清单保留，无系统临时目录
+    T7  同一素材并发导出：各自独立临时目录，互不干扰
+    T8  执行失败回收：损坏 init → 明确异常、不留下成品/清单/临时目录
 
 素材放在带空格 / 中文 / `@` 的目录下，同时验证"清单条目是素材绝对路径"在特殊字符路径上成立。
 """
@@ -145,11 +145,11 @@ def main(keep: bool = False) -> int:
     out_dir = Path(tempfile.mkdtemp(prefix="hls-export-out-"))
     try:
         run = _setup(root)
-        segments = hls.list_segments(run, "raw")
+        segments = hls.query_track(run, "raw").segments
         check(
             "T0 素材就绪",
             len(segments) == N_SEG,
-            f"segments={len(segments)} Σ_EXTINF={sum(s.duration_s for s in segments):.2f}s "
+            f"segments={len(segments)} Σ_EXTINF={sum(s.duration_ms for s in segments) / 1000:.2f}s "
             f"root={root.name!r}",
         )
         hls_dir = _layout.init_path(run, "raw").parent
@@ -158,7 +158,7 @@ def main(keep: bool = False) -> int:
         # ---- T1 整轨导出 ----
         whole = out_dir / "whole.mp4"
         size = hls.export_track(run, "raw", output_path=whole).size_bytes
-        total_s = sum(s.duration_s for s in segments)
+        total_s = sum(s.duration_ms for s in segments) / 1000
         check("T1 整轨产物非空", size == whole.stat().st_size and size > 0, f"bytes={size}")
         check(
             "T1 整轨时长 = Σ EXTINF",
@@ -177,7 +177,7 @@ def main(keep: bool = False) -> int:
         # ---- T2 区间导出（起点落第二段中部） ----
         clip = out_dir / "clip.mp4"
         hls.export_clip(
-            run, "raw", start_media_ms=2_500, end_media_ms=4_500, output_path=clip,
+            run, "raw", hls.MediaRange(2_500, 4_500), output_path=clip,
         )
         clip_duration = _duration_s(clip)
         check("T2 区间时长 = 区间长", abs(clip_duration - 2.0) < 0.25, f"{clip_duration:.2f}s")
@@ -189,7 +189,7 @@ def main(keep: bool = False) -> int:
         # ---- T3 轨尾截断 ----
         tail = out_dir / "tail.mp4"
         hls.export_clip(
-            run, "raw", start_media_ms=5_000, end_media_ms=8_000,
+            run, "raw", hls.MediaRange(5_000, 8_000),
             output_path=tail,
         )
         tail_duration = _duration_s(tail)
@@ -226,7 +226,7 @@ def main(keep: bool = False) -> int:
         hls.insert_segment(gap_run, "raw", shifted)
         try:
             hls.export_clip(
-                gap_run, "raw", start_media_ms=500, end_media_ms=2_500,
+                gap_run, "raw", hls.MediaRange(500, 2_500),
                 output_path=out_dir / "gap.mp4",
             )
             rejected = False
@@ -250,8 +250,7 @@ def main(keep: bool = False) -> int:
 
         # ---- T8 执行失败回收 ----
         # 把 init 写坏：文件在（过得了"缺 init"检查），但 ffmpeg 解不出 codec init → 执行失败。
-        # 注意：**截断段文件不会让 ffmpeg 失败**——它 exit 0 产出 261 字节零流空壳，属提案划出的
-        # "空壳/静默截短检测"独立增强，本层只做"存在且非空"。
+        # 新语义：失败必须清掉本次临时目录、不留下 output_path 与同名清单。
         bad_run = runs.allocate(9900003, 1)
         hls.insert_segment(bad_run, "raw", _frames(0))
         _layout.init_path(bad_run, "raw").write_bytes(b"not-an-init-segment")
@@ -263,10 +262,15 @@ def main(keep: bool = False) -> int:
         except hls.ExportExecutionError:
             failed_as_expected = True
         temp_after = set(Path(tempfile.gettempdir()).glob("cleansight-hls-export-*"))
+        leftovers = sorted(p.name for p in out_dir.iterdir() if p.name.startswith(".hls-export-"))
         check(
-            "T8 执行失败保留任务清单且不建系统临时目录",
-            failed_as_expected and broken_out.with_suffix(".m3u8").exists() and temp_after == temp_before,
-            f"新增临时目录={sorted(p.name for p in temp_after - temp_before)}",
+            "T8 执行失败不留成品/清单/临时目录",
+            failed_as_expected
+            and not broken_out.exists()
+            and not broken_out.with_suffix(".m3u8").exists()
+            and not leftovers
+            and temp_after == temp_before,
+            f"临时残留={leftovers}，系统临时目录新增={sorted(p.name for p in temp_after - temp_before)}",
         )
 
     finally:

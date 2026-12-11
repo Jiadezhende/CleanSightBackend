@@ -32,6 +32,7 @@ from typing import List, NamedTuple, Optional, Sequence
 
 from app.types.detection import FrameDetection
 from app.types.frame import Frame
+from app.types.media import wall_ms
 from app.types.run import RunIdentity
 from app.storage import hls, inference
 from app.services.session.topics import DETECTIONS, PROCESSED, RAW
@@ -65,7 +66,7 @@ class _SegmentJob(NamedTuple):
     @property
     def label(self) -> str:
         r = self.run
-        return f"seg:{r.task_id}/{r.step_id}/{r.run_id}/{self.track}@{hls.ts_to_ms(self.frames[0].timestamp)}"
+        return f"seg:{r.task_id}/{r.step_id}/{r.run_id}/{self.track}@{wall_ms(self.frames[0].timestamp)}"
 
 
 class _DetectionJob(NamedTuple):

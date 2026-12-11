@@ -110,7 +110,7 @@ class TestQuery:
         run = _alloc(monkeypatch, 1, 2, 10)
         hls_dir = _layout.init_path(run, track).parent
         hls_dir.mkdir()
-        playlist = hls.playlist_path(run, track)
+        playlist = _layout.playlist_path(run, track)
         playlist.write_text("#EXTM3U\n")
         assert runs.query(1, 2) is None           # 只有清单头、没有条目不算
         playlist.write_text(f"#EXTM3U\n#EXTINF:10.000,\n{track}_segment_1700000000000.mp4\n")
@@ -149,11 +149,10 @@ class TestRunKeyedPorts:
     def test_hls_paths_land_in_run_dir(self, tmp_storage):
         run = RunIdentity(1, 2, 10)
         base = tmp_storage / "1" / "2" / "10" / "hls"
-        ref = hls.SegmentRef("raw", 5)
-        assert hls.segment_path(run, ref).parent == base
+        assert _layout.segment_path(run, "raw", 5).parent == base
         assert _layout.init_path(run, "raw").parent == base
-        assert hls.playlist_path(run, "raw").parent == base
-        assert hls.list_segments(run, "raw") == []
+        assert _layout.playlist_path(run, "raw").parent == base
+        assert hls.query_track(run, "raw").segments == ()
 
     @pytest.mark.parametrize("write", [
         lambda run: inference.append_detections(run, [_fd(1.0)]),
@@ -189,9 +188,9 @@ class TestPortsOnlyTakeRunIdentity:
         lambda: inference.read_detections(1, 2),
         lambda: inference.append_detections(1, 2, [_fd(1.0)]),
         lambda: inference.write_temporal(1, 2, [_seg()]),
-        lambda: hls.list_segments(1, 2, "raw"),
+        lambda: hls.query_track(1, 2, "raw"),
         lambda: hls.insert_segment(1, 2, "raw", [make_frame(ts=1.0)]),
-    ], ids=["read_detections", "append_detections", "write_temporal", "list_segments", "insert_segment"])
+    ], ids=["read_detections", "append_detections", "write_temporal", "query_track", "insert_segment"])
     def test_task_step_pair_is_rejected(self, tmp_storage, call):
         with pytest.raises(TypeError):
             call()

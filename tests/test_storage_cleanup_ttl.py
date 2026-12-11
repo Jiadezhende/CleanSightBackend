@@ -142,12 +142,13 @@ def test_failed_rename_keeps_the_step_intact(tmp_path, monkeypatch):
 
 def test_real_run_layout_is_covered(tmp_storage):
     """上面手写了 `{step}/{run}/hls/`。万一写侧哪天再下沉一级，手写的用例会继续绿而生产漏盘
-    ——故这里用 `runs.allocate` + `hls.segment_path` 取真实落位再验一遍。"""
+    ——故这里用 `runs.allocate` + `_layout.segment_path` 取真实落位再验一遍。"""
     from app.settings import settings
-    from app.storage import hls, runs
+    from app.storage import runs
+    from app.storage.hls import _layout
 
     run = runs.allocate(11, 6)
-    seg = hls.segment_path(run, hls.SegmentRef(track="raw", ts_ms=1700000000000), create=True)
+    seg = _layout.segment_path(run, "raw", 1700000000000, create=True)
     seg.write_bytes(b"fake")
     step_dir = tmp_storage / "11" / "6"
     assert seg.parent.parent.parent == step_dir

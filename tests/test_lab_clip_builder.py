@@ -53,21 +53,24 @@ def _fake_export(monkeypatch, *, error=None):
     """替换 `hls.export_clip`，记录入参；`error` 非空时抛出它。"""
     seen = {}
 
-    def fake(run, track, *, start_media_ms, end_media_ms, output_path):
+    def fake(run, track, media_range, *, output_path):
         seen.update(
-            run=run, track=track,
-            start_media_ms=start_media_ms, end_media_ms=end_media_ms,
-            output_path=output_path,
+            run=run, track=track, media_range=media_range, output_path=output_path,
         )
         if error is not None:
             raise error
-        window = hls.query_timeline(run, track).select(start_media_ms, end_media_ms)
+        window = hls.build_timeline(hls.query_track(run, track))._select(
+            media_range.start_ms, media_range.end_ms,
+        )
         if not window:
             raise hls.ExportNoSegments("No raw segments overlap")
         output_path.write_bytes(b"fake-mp4")
-        end = min(end_media_ms, window.duration_ms)
-        return hls.ClipExportResult(output_path, len(b"fake-mp4"), len(window),
-                                   window.wall_ms_at(start_media_ms), window.wall_ms_at(end), end-start_media_ms)
+        end = min(media_range.end_ms, window.duration_ms)
+        return hls.ClipExportResult(
+            output_path, len(b"fake-mp4"), len(window),
+            window.wall_ms_at(media_range.start_ms), window.wall_ms_at(end),
+            end - media_range.start_ms,
+        )
 
     monkeypatch.setattr(clip_module.hls, "export_clip", fake)
     return seen
@@ -123,7 +126,8 @@ class TestLabHoldsNoMediaExecution:
     FORBIDDEN_HLS_MEMBERS = {
         "segment_name", "init_name", "segment_path", "init_path",
         "query_has_segments", "query_has_init", "query_init", "list_segments",
-        "render_vod", "VodEntry", "query_timeline",
+        "render_vod", "VodEntry", "query_timeline", "query_track",
+        "build_playlist", "query_segment", "MediaTimeline", "build_timeline",
     }
 
     def _violations(self, filename: str):
@@ -248,7 +252,7 @@ class TestHlsHandoff:
         assert seen["run"] == make_run(TASK_ID, STEP_ID)
         assert seen["track"] == RAW_TRACK
         assert "window" not in seen
-        assert (seen["start_media_ms"], seen["end_media_ms"]) == (12_000, 15_000)
+        assert seen["media_range"] == hls.MediaRange(12_000, 15_000)
         assert seen["output_path"] == out
 
     def test_no_ffmpeg_configuration_crosses_the_boundary(self):

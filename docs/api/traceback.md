@@ -73,6 +73,7 @@ http://<host>:8000/media/segment/<token>
 | `404` | 所解析 run 的该 `track` **清单里一个段都没有**。成因**不分档**：挑错 track、step 不存在 / 无可见 run（缺省 `run_id` 时）、首段仍在转码 | `{"error":"Resource not found","detail":"...","resource_type":"Segments","resource_id":"task=..,step=..,track=.."}` |
 | `404` | 显式 `run_id` 的目录不存在（写错 / 已被 TTL 回收） | 同上，`"resource_type":"Run","resource_id":"task=..,step=..,run=.."` |
 | `503` | 缺 `{track}_init.mp4`（首段仍在 transcode） | `{"detail":{"error":"HLS init segment missing","detail":"..."}}` |
+| `500` | 清单内容损坏（`PlaylistCorrupt`），不能当作空轨 | `{"detail":{"error":"HLS playlist is corrupt"}}` |
 
 > **404 曾分两档，2026-09-20 起只有一档**（段查询收口到清单后，域里已无第二个入口去区分
 > 「盘上没文件」和「有文件没登记」）。body 形态保持结构化不变——**不要**改成裸
@@ -107,7 +108,7 @@ http://<host>:8000/media/segment/<token>
 | 口径 | 字段 | 回答 |
 |------|------|------|
 | **墙钟** | `start_ms` / `end_ms` / `duration_ms` / `events[].ts_ms` | 「这件事几点发生的」——审计、检索、跨 step 对照 |
-| **媒体** | `media_duration_ms` / `gap_total_ms` / `gaps[].media_ms` / `events[].media_offset_ms` | 「在播放器的第几秒」——进度条、标记落点、跳转 |
+| **媒体** | `media_duration_ms` / `gap_total_ms` / `events[].media_offset_ms` | 「在播放器的第几秒」——进度条、标记落点、跳转 |
 
 **进度条必须用媒体坐标。** `<video>.currentTime` 与 `duration` 都是媒体量，而告警的 `ts_ms` 是墙钟；两者混用就是「比例不同尺」——一个断流 20s 的 step 里，指针按墙钟全长走到底也只到 96.7%，告警标记还与画面差整整一个断流时长。媒体轴是**压紧的**墙钟（段间空隙在它上面不存在），换算要清单，只有后端做得了，所以 `media_offset_ms` 由本端点给。
 
@@ -127,14 +128,6 @@ http://<host>:8000/media/segment/<token>
   "media_duration_ms": 40000,    // 该轨 Σ EXTINF，= <video>.duration；无段时为 0
   "gap_total_ms": 0,             // 该轨累计断流时长（逐段精确判据，不是两数相减）
   "has_gap": false,              // gap_total_ms > 0
-  "gaps": [                      // 每一处断流；无断流为 []
-    {
-      "media_ms": 20000,         // 断点在该轨媒体轴上的位置（宽度为零：前后两段在媒体轴上首尾相接）
-      "wall_from_ms": 1751800020000,  // 空洞起点 = 前段起点 + 其 EXTINF，epoch 毫秒
-      "wall_to_ms": 1751800043000,    // 空洞终点 = 后段起点，epoch 毫秒
-      "gap_ms": 23000                 // wall_to_ms − wall_from_ms
-    }
-  ],
   "events": [
     {
       "ts_ms": 1751800015000,    // 告警时间，epoch 毫秒（已归一化）
@@ -158,8 +151,7 @@ http://<host>:8000/media/segment/<token>
 | `end_ms` | int | = `max(段起点 + 该段 EXTINF)`，**不是** `max(段起点)`——已含最后一段自身时长，与 `<video>.duration` 对齐 |
 | `events` | array | 该 step 中落在**该 run 存续期** `[run_id 时刻, 同 step 下一个 run 的 run_id 时刻)` 内的告警（`run_id` 即 epoch 毫秒，直接与 `ts_ms` 比较；最新 run 无上界），按 `ts_ms` 升序。**无告警或 DB 不可用时为 `[]`**。DB 告警没有 run 维度，故按时间切；结算告警时间戳是停止时刻（晚于最后一段、早于下一个 run 分配），仍落在本区间，`media_offset_ms` 吸附到进度条末端 |
 | `media_duration_ms` | int | 该 `track` 的 Σ EXTINF，**与 `<video>.duration` 同源**。无段时 `0` |
-| `gap_total_ms` / `has_gap` | int / bool | 该轨累计断流时长：所有满足 `下一段起点 − (本段起点 + EXTINF) > 0.5s` 的空隙之和。无段时 `0` / `false` |
-| `gaps` | array | 该轨每一处断流，按时序；判据同 `gap_total_ms`（Σ `gaps[].gap_ms` = `gap_total_ms`），与 [`/lab/submit`](lab.md#post-labsubmit) 报 `range_gap` 同源——跨过 `media_ms` 的送标区间会失败。**前端不要自己用阈值重算断流** |
+| `gap_total_ms` / `has_gap` | int / bool | 该轨累计断流时长：所有满足 `下一段起点 − (本段起点 + EXTINF) > 0.5s` 的空隙之和。无段时 `0` / `false`。逐缺口不返回；区间导出会在域内按同一判据拒绝跨断流区间 |
 | `events[].ts_ms` | int | epoch **毫秒**（`detected_at` 为 null 的告警被跳过，不进 events） |
 | `events[].media_offset_ms` | int | 该告警在**媒体轴**上的位置（ms），随 `track` 变。落进断流空洞的墙钟吸附到下一段段首——那段时间在媒体轴上宽度为零，没有对应刻度 |
 | `events[].type` | string | 目前恒 `"alarm"` |

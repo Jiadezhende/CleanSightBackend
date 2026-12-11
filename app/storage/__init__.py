@@ -27,8 +27,8 @@ run 目录只由 `runs.allocate` 建，写者只建域这一级。存储根下�
 
     from app.storage import hls, runs, tasks as step_tasks
     run = runs.query(task_id, step_id)                         # None → 404
-    ref = hls.insert_segment(run, "raw", frames)               # 交内存对象，拿身份键
-    hls.segment_path(run, ref)                                 # 域内定位归域文件
+    meta = hls.query_track(run, "raw")                         # 交身份，拿轨道快照
+    hls.query_segment(run, "raw", meta.segments[0].start_ms)   # 已校验存在的段路径
     step_tasks.list_step_ids(task_id)                          # 跨域操作归 tasks
 
 薄域用单文件、重域用子包，对外看不出区别（子包 `__init__` 是 facade，re-export 会连带

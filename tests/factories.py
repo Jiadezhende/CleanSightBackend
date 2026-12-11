@@ -181,7 +181,7 @@ def seed_hls_segments(
 
     调用前须让 `settings.storage_dir` 指到临时目录（conftest 的 `tmp_storage` fixture）。
     """
-    from app.storage import hls, runs
+    from app.storage import runs
     from app.storage.hls import _layout, _m3u8
 
     run = make_run(task_id, step_id)
@@ -189,11 +189,10 @@ def seed_hls_segments(
     domain_dir = _layout.domain_dir(run, create=True)
 
     for ts_ms, extinf_s in normalised:
-        ref = hls.SegmentRef(track=track, ts_ms=ts_ms)
-        path = hls.segment_path(run, ref)
+        path = _layout.segment_path(run, track, ts_ms)
         path.write_bytes(b"fake-fmp4")
         _m3u8.append(
-            hls.playlist_path(run, track),
+            _layout.playlist_path(run, track),
             _layout.init_name(track), extinf_s, path.name,
         )
     if with_init:

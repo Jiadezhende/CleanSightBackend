@@ -1,7 +1,7 @@
 """段 fMP4 → 内存 `Frame` —— `_encode` 的读向对称件。
 
-    ref = hls.insert_segment(run, "raw", frames)                # 交帧，拿身份键
-    list(hls.read_segment(run, ref, width=W, height=H))        # 交身份键，拿帧
+    meta = hls.query_track(run, "raw")                  # 交 run，拿轨道快照
+    list(hls.iter_frames(run, width=W, height=H))       # 按墙钟区间流式取帧
 
 **帧带的是墙钟 ts，不是媒体轴时刻**（媒体轴被 EXTINF/tfdt 压紧过，段间断流在那条轴上不
 存在）。墙钟 ts 只存在于 sidecar，故每一帧都是「像素来自 mp4、时间来自 `.idx`」的合成物。
@@ -20,7 +20,7 @@
 ## 只服务 raw 轨
 
 `processed` 不落 sidecar（有意的不对称），给不出带墙钟 ts 的帧。故 `iter_frames` 连 `track`
-参数都不设，`read_segment` 收到非 raw 的 ref 直接 `ValueError`——不静默返回空，「这条路不通」
+参数都不设，`read_segment` 收到非 raw 轨道直接 `ValueError`——不静默返回空，「这条路不通」
 与「这段没数据」必须分得开。
 
 ## 区间语义
@@ -34,7 +34,6 @@
 
 from __future__ import annotations
 
-import logging
 import subprocess
 import tempfile
 import threading
@@ -46,9 +45,6 @@ from app.types.frame import Frame
 from app.types.run import RunIdentity
 
 from . import _idx, _layout, _read
-from ._layout import SegmentRef
-
-logger = logging.getLogger(__name__)
 
 # 本模块唯一服务的轨道。见模块 docstring 的「只服务 raw 轨」。
 _RAW_TRACK = "raw"
@@ -60,6 +56,10 @@ _DECODE_TIMEOUT_PER_FRAME_S = 0.2
 
 # 失败时带进异常的 ffmpeg stderr 尾部长度
 _STDERR_TAIL_CHARS = 500
+
+
+class SidecarMissing(Exception):
+    """缺该段 sidecar（或文件为空），无法把像素还原到原始采集时间。"""
 
 
 def _require_raw(track: str) -> None:
@@ -85,7 +85,13 @@ def _read_exact(stream, buf: bytearray) -> bool:
 
 
 def _build_cmd(
-    run: RunIdentity, ref: SegmentRef, start: int, end: int, width: int, height: int
+    run: RunIdentity,
+    track: str,
+    start_ms: int,
+    start: int,
+    end: int,
+    width: int,
+    height: int,
 ) -> List[str]:
     """解出 `[start, end]` 闭区间帧号的 ffmpeg 命令（rawvideo bgr24 走管道）。
 
@@ -94,8 +100,8 @@ def _build_cmd(
     """
     from app.settings import settings  # 同 `_fmp4.encode`
 
-    init = _layout.init_path(run, _RAW_TRACK)
-    segment = _layout.segment_path(run, ref)
+    init = _layout.init_path(run, track)
+    segment = _layout.segment_path(run, track, start_ms)
     return [
         settings.ffmpeg_path,
         "-loglevel", "error", "-hide_banner",
@@ -110,7 +116,8 @@ def _build_cmd(
 
 
 def _decode_failure(
-    ref: SegmentRef,
+    track: str,
+    start_ms: int,
     k: int,
     k_start: int,
     k_end: int,
@@ -127,7 +134,7 @@ def _decode_failure(
         pass
     what = f"ffmpeg timeout after {budget:g}s" if timed_out.is_set() else "Incomplete frame"
     msg = (
-        f"{what} from {_layout.segment_name(ref)} @ 段内帧 {k}"
+        f"{what} from {_layout.segment_name(track, start_ms)} @ 段内帧 {k}"
         f"（请求区间 [{k_start},{k_end}]）"
     )
     return f"{msg}; ffmpeg stderr: {tail}" if tail else msg
@@ -135,7 +142,8 @@ def _decode_failure(
 
 def _run_ffmpeg(
     run: RunIdentity,
-    ref: SegmentRef,
+    track: str,
+    start_ms: int,
     sidecar: np.ndarray,
     k_start: int,
     k_end: int,
@@ -149,7 +157,7 @@ def _run_ffmpeg(
     frame_size = width * height * 3
     n_frames = k_end - k_start + 1
     budget = max(_DECODE_TIMEOUT_FLOOR_S, n_frames * _DECODE_TIMEOUT_PER_FRAME_S)
-    cmd = _build_cmd(run, ref, k_start, k_end, width, height)
+    cmd = _build_cmd(run, track, start_ms, k_start, k_end, width, height)
     timed_out = threading.Event()
 
     # stderr 落临时文件而非 PIPE：PIPE 没人读，写满即死锁（`-loglevel error` 只是让它
@@ -176,7 +184,9 @@ def _run_ffmpeg(
                     buf = bytearray(frame_size)
                     if not _read_exact(proc.stdout, buf):
                         raise RuntimeError(
-                            _decode_failure(ref, k, k_start, k_end, timed_out, budget, errf)
+                            _decode_failure(
+                                track, start_ms, k, k_start, k_end, timed_out, budget, errf,
+                            )
                         )
                     yield Frame(
                         timestamp=float(sidecar[k]),
@@ -190,18 +200,20 @@ def _run_ffmpeg(
 
 def read_segment(
     run: RunIdentity,
-    ref: SegmentRef,
+    track: str,
+    start_ms: int,
     *,
     width: int,
     height: int,
     start_ts: Optional[float] = None,
     end_ts: Optional[float] = None,
 ) -> Iterator[Frame]:
-    """单段解码 —— `insert_segment` 的逆运算。帧级裁剪到 `[start_ts, end_ts]`。
+    """单段解码 —— `insert_segment` 的逆运算；包内实现，公开面只用 `iter_frames`。
 
     Args:
         run: 该 run。
-        ref: 段身份键。`ref.track` 必须是 `"raw"`。
+        track: 必须 `"raw"`。
+        start_ms: 段键（清单里的墙钟起点毫秒）。
         width / height: 输出分辨率。**无默认值**——静默产出一个尺寸会在下游变成
             train-serve skew。
         start_ts / end_ts: 闭区间的墙钟秒，`None` 为该侧不设限。
@@ -211,23 +223,27 @@ def read_segment(
         （sidecar 存的是 float64 原值），可直接与内存里的 ts 做 `==`。
 
     Raises:
-        ValueError: `ref.track` 不是 raw。
+        ValueError: `track` 不是 raw。
+        SidecarMissing: 该段缺 `.idx` 或索引为空，无法还原原始采集时间。
         RuntimeError: 解码短读或超时（消息带 ffmpeg stderr 尾部）。
         FileNotFoundError | OSError: 机器上没有 ffmpeg / 起不了子进程。
 
-    **缺 sidecar 返回空迭代器而不是抛**（跳过该段，别让一个辅助索引打断整条迭代，契约同
-    `_idx.read`）。**参数校验是即时的**：本函数自己不是生成器，写错轨道在调用那一行就炸，
-    不会潜伏到循环深处。
+    **缺 sidecar 默认报错**：静默跳过会让离线分析结果缺帧却不被发现；本次不提供容错跳过
+    模式。参数校验是即时的：本函数自己不是生成器，写错轨道在调用那一行就炸，不会潜伏到
+    循环深处。
     """
-    _require_raw(ref.track)
+    _require_raw(track)
 
-    sidecar = _idx.read(_layout.sidecar_path(run, ref))
-    if len(sidecar) == 0:
-        logger.warning(
-            "[storage.hls] sidecar 缺失或为空，跳过该段: task_id=%s step_id=%s %s",
-            run.task_id, run.step_id, _layout.segment_name(ref),
+    sidecar_path = _layout.sidecar_path(run, track, start_ms)
+    if not sidecar_path.is_file():
+        raise SidecarMissing(
+            f"Sidecar is missing for {track} segment {start_ms} of {run}: {sidecar_path}"
         )
-        return iter(())
+    sidecar = _idx.read(sidecar_path)
+    if len(sidecar) == 0:
+        raise SidecarMissing(
+            f"Sidecar is empty for {track} segment {start_ms} of {run}: {sidecar_path}"
+        )
 
     # searchsorted 的返回天然自洽：k_start ∈ [0, len]、k_end ∈ [-1, len-1]，空区间
     # 一律落到 k_start > k_end。刻意不 clamp —— 把 k_end = -1（end_ts 早于本段首帧）
@@ -241,7 +257,7 @@ def read_segment(
     if k_start > k_end:
         return iter(())
 
-    return _run_ffmpeg(run, ref, sidecar, k_start, k_end, width, height)
+    return _run_ffmpeg(run, track, start_ms, sidecar, k_start, k_end, width, height)
 
 
 def iter_frames(
@@ -252,21 +268,19 @@ def iter_frames(
     start_ts: Optional[float] = None,
     end_ts: Optional[float] = None,
 ) -> Iterator[Frame]:
-    """跨段流式取帧：段级裁剪后逐段 `read_segment`，按时序拼成一条。
+    """跨段流式取帧：段级裁剪后逐段解码，按时序拼成一条。
 
-    **无 `track` 参数，恒为 raw。** 内存占用 O(1 帧)：每段起一次 ffmpeg、边解边出；要整段进
-    内存自己走 `list_segments` + `read_segment`。
+    **无 `track` 参数，恒为 raw。** 内存占用 O(1 帧)：每段起一次 ffmpeg、边解边出。
 
-    两级裁剪 = `_read.list_segments_in_range`（段级）+ `read_segment`（帧级）。`None` 表示该侧不设限，
-    两级都原样收——**不能拿段起始数组的首尾当时间轴首尾**，那是段**起始** ts，末段的段首之后
-    还有整整一段的帧。
+    两级裁剪 = 轨道快照的段级区间（`_read._select_rows`）+ `read_segment`（帧级）。
+    `None` 表示该侧不设限，两级都原样收——**不能拿段起始数组的首尾当时间轴首尾**，那是段
+    **起始** ts，末段的段首之后还有整整一段的帧。
 
     Raises: 同 `read_segment`（首次迭代时才发生，本函数是生成器）。
     """
-    for seg in _read.list_segments_in_range(
-        run, _RAW_TRACK, start_ts=start_ts, end_ts=end_ts
-    ):
+    snapshot = _read._read_snapshot(run, _RAW_TRACK)
+    for row in _read._select_rows(snapshot.rows, start_ts=start_ts, end_ts=end_ts):
         yield from read_segment(
-            run, seg.ref,
+            run, _RAW_TRACK, row.start_ms,
             width=width, height=height, start_ts=start_ts, end_ts=end_ts,
         )

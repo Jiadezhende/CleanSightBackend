@@ -88,9 +88,9 @@ BUDGET = {
     "app.storage.hls._write":   (set(), 0.40),   # 域货币 Frame
     "app.storage.hls._layout":  (set(), 0.40),   # stdlib only
     "app.storage.hls._m3u8":    (set(), 0.40),   # stdlib only
-    # 读侧组合动作（可播段过滤 / 段级区间定位）与资源容器。两者的源码都是 stdlib-only
-    # （`_read` 只组合 `_layout` + `_m3u8`；`types` 是子包的底、不 import 同包任何模块），
-    # 但**本门禁验不到这一点** —— 见上方 BUDGET 开头的 ⚠ 段。
+    # 读侧组合动作（严格清单快照 / 轨道元信息 / 回放清单 / 媒体定位）与资源模型。两者的源码
+    # 都是 stdlib-only（`_read` 只组合 `_layout` + `_m3u8` + `_timeline` + `_vod`；`types` 是
+    # 子包的底、不 import 同包任何模块），但**本门禁验不到这一点** —— 见上方 BUDGET 开头的 ⚠ 段。
     "app.storage.hls._read":    (set(), 0.40),
     "app.storage.hls.types":    (set(), 0.40),
     # 媒体轴（MediaTimeline / PlacedSegment / 断流判定）：源码 stdlib + `.types`，不碰盘；同上量的是 facade

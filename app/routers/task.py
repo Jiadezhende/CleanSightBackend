@@ -13,8 +13,10 @@ from app.db import tasks as db_tasks
 from app.services.session.instance import session_service
 from app.services.inference.online.temporal import alarm_sink
 from app.services.inference.online.topics import DETECTION_WINDOW, SIGNALS_WINDOW_SEC
-from app.storage import hls, runs
+from app.storage import runs
 from app.storage import tasks as step_tasks
+
+from .utils.runs import query_wall_span
 
 router = APIRouter(prefix="/task", tags=["task"])
 logger = logging.getLogger(__name__)
@@ -203,12 +205,12 @@ def _summarise_steps(task_id: int) -> List[dict]:
     实测有过 20+ 秒的差，故它表达的是「该 step 有画面的时间跨度」，不等于任一单轨的播放范围。
     `last_segment_ms` 是最后一段的**起点**，不是结束时刻。
 
-    ⚠ 「两轨都没段就丢弃」（`query_span` 返回 None）必须在这里补：`query_latest_by_step` 只看
-    run 可见，不看有无段；目录建了但没写成段（起流即失败）的 step 点开是黑屏。
+    ⚠ 「两轨都没段就丢弃」（`query_wall_span` 返回 None）必须在这里补：`query_latest_by_step`
+    只看 run 可见，不看有无段；目录建了但没写成段（起流即失败）的 step 点开是黑屏。
     """
     steps: List[dict] = []
     for run in runs.query_latest_by_step(task_id):
-        span = hls.query_span(run)
+        span = query_wall_span(run)
         if span is None:
             continue
         steps.append(

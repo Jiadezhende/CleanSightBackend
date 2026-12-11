@@ -11,17 +11,16 @@ URL 不暴露文件系统路径，避免越权枚举。
 Token 校验由 MediaToken（HMAC-SHA256 + 短 TTL）完成。
 
 **token 里没有外部字符串**：载荷是领域身份（`track` / `ts_ms`），由 `MediaToken` 验签并校验
-形状，`track` 再经 `hls.TRACKS` 白名单确认，非法即 400；路径一律由 `hls.segment_path` /
-`hls.query_init` 按落盘结构重建。故这里没有 `relative_to(base)` 那类事后越界检查——能拼出来的
-路径只可能落在该 run 的 `hls/` 域目录里。`query_init` 只返回已确认存在的 init 路径；缺文件
-由它抛 `InitMissing`，本层映射成与其他媒体文件一致的 404。
+形状，`track` 再经 `hls.TRACKS` 白名单确认，非法即 400；路径一律由 `hls.query_segment` /
+`hls.query_init` 按领域身份定位。故这里没有 `relative_to(base)` 那类事后越界检查。
+`query_segment` 同时确认段已登记在清单且文件存在；`query_init` 只返回已确认存在的 init
+路径。缺文件由它们抛领域异常，本层映射成与其他媒体文件一致的 404。
 
 run 取自 token 的 `run_id`（签发清单时锁定）；token 不带它时按最新可见 run 解析。run 已被
 回收 → 404。
 """
 
 import logging
-from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Path as PathParam
 from fastapi.responses import FileResponse
@@ -48,13 +47,6 @@ def _reject(task_id: int, step_id: int, track: str, detail: str) -> HTTPExceptio
     return HTTPException(status_code=400, detail=detail)
 
 
-def _existing_file(path: Path) -> Path:
-    """产物必须真的在盘上；不在就 404（区别于 400 的"名字非法"）。"""
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="Media file not found")
-    return path
-
-
 @router.get("/segment/{token}")
 async def get_segment(token: str = PathParam(..., description="media segment token")):
     """流式返回单个 MP4 段。"""
@@ -71,8 +63,14 @@ async def get_segment(token: str = PathParam(..., description="media segment tok
         )
 
     # ts_ms 非空由 `MediaToken.verify` 的 kind 组合校验保证（段 token 必带非负 ts_ms）
-    ref = hls.SegmentRef(track=payload.track, ts_ms=payload.ts_ms)
-    path = _existing_file(hls.segment_path(resolve_media_run(payload), ref))
+    if payload.ts_ms is None:
+        raise HTTPException(status_code=404, detail="Media file not found")
+    try:
+        path = hls.query_segment(
+            resolve_media_run(payload), payload.track, payload.ts_ms,
+        )
+    except hls.SegmentMissing:
+        raise HTTPException(status_code=404, detail="Media file not found") from None
     return FileResponse(
         path=str(path),
         media_type="video/mp4",

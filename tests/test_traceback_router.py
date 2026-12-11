@@ -30,6 +30,7 @@ from app.types.run import RunIdentity
 from app.main import app
 from app.routers.utils.media_token import MediaToken
 from app.storage import hls
+from app.storage.hls import _layout
 from app.storage.utils import root as _root
 from app.types.exceptions import DatabaseError
 from factories import make_run, seed_hls_segments
@@ -176,11 +177,7 @@ async def test_playlist_step_id_required(client, media_root):
 async def test_playlist_404_keeps_the_structured_body(client, media_root):
     """404 的 body 必须是结构化的（带 resource_type / resource_id），不是只有 detail。
 
-    收口前这里有两档 404，「盘上一个段都没有」那档走 `NotFoundError` → 全局处理器 →
-    结构化 body。两档塌成一档时若图省事改用裸 `HTTPException`，**响应体形态会静默从结构化
-    变成只有 detail**，按字段分支的客户端就断了——而状态码没变，只断言 404 的用例发现不了。
-
-    同时与上面那条 503 用例一起钉住两档检查的**先后**：段检查在 init 检查之前，
+    同时与 503 用例一起钉住两档检查的**先后**：段检查在 init 检查之前，
     不存在的资源不能先撞上"缺 init"而得到 503（"请重试"语义）。
     """
     resp = await client.get("/traceback/task/999/playlist.m3u8?step_id=1")
@@ -188,6 +185,23 @@ async def test_playlist_404_keeps_the_structured_body(client, media_root):
     body = resp.json()
     assert body["resource_type"] == "Segments"
     assert "task=999" in body["resource_id"]
+
+
+@pytest.mark.asyncio
+async def test_playlist_500_when_playlist_is_corrupt(client, media_root):
+    """损坏清单不能伪装成空轨 / 404；返回 500，且不把本地路径回显给客户端。"""
+    run = make_run(task_id=44, step_id=1, run_id=1_700_000_000_000)
+    playlist = _layout.playlist_path(run, "raw")
+    playlist.parent.mkdir(parents=True, exist_ok=True)
+    playlist.write_text("#EXTM3U\n#EXTINF:nan-ish,\n", encoding="utf-8")
+
+    resp = await client.get(
+        f"/traceback/task/44/playlist.m3u8?step_id=1&track=raw&run_id={run.run_id}"
+    )
+
+    assert resp.status_code == 500
+    detail = resp.json()["detail"]
+    assert detail == {"error": "HLS playlist is corrupt"}
 
 
 @pytest.mark.asyncio
@@ -390,7 +404,7 @@ async def test_timeline_gap_total_is_zero_without_a_gap(client, media_root, monk
         body = (await client.get(f"/traceback/task/8/timeline?step_id=1&track={track}")).json()
         assert body["gap_total_ms"] == 0, f"{track} 轨零断流却报了空洞"
         assert body["has_gap"] is False
-        assert body["gaps"] == []
+        assert "gaps" not in body
         assert body["media_duration_ms"] == 20_000
         # 并集墙钟跨度 35s 远大于任一单轨的 20s —— 相减法在这里会算出 15s 的假空洞
         assert body["duration_ms"] == 35_000
@@ -405,10 +419,7 @@ async def test_timeline_gap_total_counts_a_real_gap(client, media_root, monkeypa
 
     assert body["gap_total_ms"] == 20_000
     assert body["has_gap"] is True
-    # 断点在媒体轴第 10s（首段 EXTINF 10s 之后），墙钟空洞 [首段尾, 次段首)
-    assert body["gaps"] == [
-        {"media_ms": 10_000, "wall_from_ms": _TS0_MS + 10_000, "wall_to_ms": _TS0_MS + 30_000, "gap_ms": 20_000},
-    ]
+    assert "gaps" not in body
 
 
 @pytest.mark.asyncio
@@ -487,7 +498,7 @@ async def test_media_segment_missing_file_returns_404(client, media_root):
 async def test_media_segment_rejects_unknown_track(client, media_root, track):
     """track 不在白名单 → 400，**不是 404**。
 
-    token 里的 track 只是身份值，路径由 `hls.segment_path` 按结构重建；非法值在白名单
+    token 里的 track 只是身份值，路径由 `hls.query_segment` 按结构重建；非法值在白名单
     那一步就被判死，连"文件不存在"都到不了。400 而非 404 也更诚实：请求本身非法，
     不是资源缺失。
     """
@@ -683,11 +694,10 @@ async def test_token_without_run_id_resolves_the_latest_visible_run(client, medi
 
 
 class TestTracebackHoldsNoInitChecks:
-    """`init` 的存在性归 `hls.query_init`；路由只做 HTTP 映射。
+    """`init` 的存在性归 `hls.build_playlist`；路由只做 HTTP 映射。
 
     AST 断言补的是“迁移只改了一半、路由又去拼 init 路径 / 用布尔查询问在不在”这类
-    看不见的回归。`list_segments` 不在此列：空清单在回放侧要映射 404、在 timeline 侧
-    是 200/全 0，属于业务策略，留在路由。
+    看不见的回归。
     """
 
     ROUTER = Path(__file__).resolve().parents[1] / "app" / "routers" / "traceback.py"
@@ -706,5 +716,5 @@ class TestTracebackHoldsNoInitChecks:
     def test_no_path_or_boolean_init_checks(self):
         assert not self._hls_attrs() & self.FORBIDDEN
 
-    def test_uses_the_validated_init_primitive(self):
-        assert "query_init" in self._hls_attrs()
+    def test_uses_playlist_builder(self):
+        assert "build_playlist" in self._hls_attrs()

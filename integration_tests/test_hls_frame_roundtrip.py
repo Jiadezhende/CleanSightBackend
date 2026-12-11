@@ -3,7 +3,7 @@ HLS 帧反查（storage.hls 读侧）端到端 round-trip 测试
 
 不需要后端服务、RTSP、数据库或推理引擎，只需 FFmpeg：
 直接调 `hls.insert_segment` 走真实写路径落 fMP4 段 + `.idx` sidecar 到 `{step}/{run_id}/hls/`，
-再用 `hls.iter_frames` / `hls.read_segment` 按 ts 读回，逐帧比对。
+再用 `hls.iter_frames` / 包内 `_decode.read_segment` 按 ts 读回，逐帧比对。
 
 **这是唯一能抓「ts ↔ 像素错配」的手段**：帧内中心色块编码了 frame_id
 （三通道 16 阶量化，抗 H.264 有损压缩），读回后解码 id 与期望 gid 逐帧比。
@@ -46,7 +46,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from app.types.frame import Frame
 from app.settings import settings
 from app.storage import hls, runs
-from app.storage.hls import _layout
+from app.storage.hls import _decode, _layout
 
 # ---------------------------------------------------------------------------
 # 测试数据参数
@@ -183,14 +183,20 @@ def build_checks(task_id: int) -> List[Tuple[str, Callable[[], str]]]:
         victim = sorted(hls_dir(task_id).glob("raw_segment_*.idx"))[6]
         bak = victim.with_suffix(".idx.bak")
         victim.rename(bak)
+        got = []
+        raised = False
         try:
-            got = [f.timestamp for f in scan()]
+            try:
+                for frame in scan():
+                    got.append(frame.timestamp)
+            except hls.SidecarMissing:
+                raised = True
         finally:
             bak.rename(victim)
-        exp = [ts_of(g) for g in range(TOTAL)
-               if not (6 * FRAMES_PER_SEG <= g < 7 * FRAMES_PER_SEG)]
-        assert got == exp, f"应剩 {len(exp)} 帧，实得 {len(got)}（缺一段索引不该打断整条迭代）"
-        return f"仅丢该段 {FRAMES_PER_SEG} 帧，其余 {len(exp)} 帧照常"
+        exp = [ts_of(g) for g in range(6 * FRAMES_PER_SEG)]
+        assert raised, "缺 sidecar 应抛 SidecarMissing，实际静默通过"
+        assert got == exp, f"缺索引之前的 {len(exp)} 帧应照常产出，实得 {len(got)}"
+        return f"缺第 7 段索引 → 前 {len(exp)} 帧照常，随后 SidecarMissing"
 
     def t7_writeable() -> str:
         f = next(iter(scan(ts_of(0), ts_of(0))))
@@ -206,9 +212,10 @@ def build_checks(task_id: int) -> List[Tuple[str, Callable[[], str]]]:
     def t9_processed_rejected() -> str:
         """解码只服务 raw 轨：processed 不落 sidecar，给不出带墙钟 ts 的帧。
         「这条路不通」必须与「这段没数据」分得开，故是 ValueError 而非空迭代器。"""
-        ref = hls.SegmentRef(track="processed", ts_ms=hls.ts_to_ms(ts_of(0)))
         try:
-            hls.read_segment(run, ref, width=W, height=H)
+            _decode.read_segment(
+                run, "processed", _layout.ts_to_ms(ts_of(0)), width=W, height=H,
+            )
         except ValueError:
             return "processed 轨直接 ValueError，不静默返回空"
         raise AssertionError("processed 轨应抛 ValueError，实际静默通过")
@@ -219,7 +226,7 @@ def build_checks(task_id: int) -> List[Tuple[str, Callable[[], str]]]:
         ("T3  区间起点恰为段首帧", t3_exact_seg_start),
         ("T4  跨段区间", t4_cross_seg),
         ("T5  越界区间", t5_out_of_range),
-        ("T6  缺 sidecar 降级", t6_missing_sidecar),
+        ("T6  缺 sidecar 显式失败", t6_missing_sidecar),
         ("T7  返回帧可写性", t7_writeable),
         ("T8  自定义尺寸", t8_scale),
         ("T9  processed 轨拒绝", t9_processed_rejected),

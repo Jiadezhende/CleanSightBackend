@@ -60,7 +60,7 @@ def list_step_ids(task_id: int) -> List[int]:
     """该 task 下的 step 子目录 id，升序。task 目录不存在返回 `[]`。
 
     只认数字目录名，文件与非 id 目录一律跳过。**不判断目录里有没有产物**——要按产物过滤
-    的调用方自己去问对应的域（`hls.list_segments` 等）。
+    的调用方自己去问对应的域（`hls.query_track` 等）。
     """
     step_ids = [step_id for step_id, _ in _step_id_dirs(task_id)]
     step_ids.sort()

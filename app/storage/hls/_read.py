@@ -1,195 +1,206 @@
-"""读侧组合动作 —— 与 `_write.py` 对称：一次调用回答一个完整的读侧问题。
+"""读侧组合动作 —— 清单快照、轨道元信息、回放清单、媒体定位与原始帧段级选择。
 
-    list_segments(run, track)               有哪些段、各自多长（**段枚举的唯一入口**）
-    list_segments_in_range(run, track, ...) 其中落在这个墙钟区间里的那些
-    query_timeline(run, track)              该轨展开成媒体轴 → MediaTimeline（换算见 `_timeline`）
-    query_span(run, tracks)                 若干轨的段在墙钟上的跨度 → HlsSpan / None
-    query_has_segments(run, track)          该轨有没有段
-    query_init(run, track)                  该轨 init 段的**已校验存在**路径（缺则抛 InitMissing）
+    query_track(run, track)                 该轨完整已发布段 + 同源汇总 → TrackMeta
+    build_playlist(run, track, uri_encoder) 浏览器回放 VOD 清单文本
+    query_segment(run, track, start_ms)     已发布且文件存在的段路径
+    query_init(run, track)                  该轨 init 段的**已校验存在**路径（缺则 InitMissing）
 
-前两个同源、同返回类型（`List[Segment]`），后者只是前者加一次区间切片；`query_*` 都建立在
-`list_segments` 上（`query_init` 除外：init 不进清单）。
+**清单只读一次**：`_read_snapshot` 把清单解析成 `TrackMeta` 和保留原始 EXTINF 秒值的
+`_SegmentRow` 元组；`query_track`、`build_playlist`、导出与解码都从同一次读取派生。段集合、
+墙钟范围、媒体时长与累计缺口必须同源，汇总计算不再读盘。
 
-**`query_init` 是唯一一条会抛异常的读侧查询**：缺 init 是格式事实（fMP4 fragment 没有 codec
-init 就解不了码），不是业务判断；所有消费方（回放清单、媒体交付、导出、解码）都需要一个
-真实存在的文件，故由本函数统一用 `is_file()` 判定并给出失败原因。文案只带 task / step /
-track——文件名是落盘实现细节，调用方无法据此分支。
+**空清单与损坏清单必须分开**：文件不存在 → 空轨；权限 / 设备等 `OSError` 原样抛；坏
+EXTINF、悬空条目、非法段名、异轨条目、重复 `start_ms` → `PlaylistCorrupt`。空轨不区分
+尚未产出 / 已回收，也不定义过期状态。
 
 **「有哪些段」只由清单回答**，盘上有文件不算数：在途段与登记失败的段喂给下游是 hls.js
-缓冲洞或 ffmpeg 静默截短（`docs/kb/DESIGN_SEGMENT_CONCAT.md` §5.3）。代价（未登记段的帧
-离线反查不可达）与取舍见 `docs/update/20260919_VIDEO_TIMEBASE_SELECTION.md` §5.2。
+缓冲洞或 ffmpeg 静默截短（`docs/kb/DESIGN_SEGMENT_CONCAT.md` §5.3）。`query_track` 不逐个
+探测段文件；`query_segment` 才在交付前确认文件存在。
 
-**升序是返回值的契约**，下游的 `bisect_right - 1` 段级定位建立在它上面。
-
-依赖上界：stdlib only（与 `_decode` 分模块正是为此：那边吃 numpy + ffmpeg 子进程）。
+依赖上界：stdlib + `app.types` + 同包 `_layout` / `_m3u8` / `_timeline` / `_vod`。
 """
 
 from __future__ import annotations
 
 import logging
-from bisect import bisect_right
+from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 from app.types.run import RunIdentity
 
-from . import _layout, _m3u8
-from ._timeline import MediaTimeline, PlacedSegment
-from .types import HlsSpan, Segment
+from . import _layout, _m3u8, _timeline, _vod
+from ._m3u8 import PlaylistCorrupt
+from .types import SegmentMeta, Track, TrackMeta, UriEncoder
 
 logger = logging.getLogger(__name__)
 
 
-def list_segments(run: RunIdentity, track: str) -> List[Segment]:
-    """该轨的段与各自的 EXTINF，按 `ts_ms` 升序。清单缺失返回 `[]`。
-
-    本域"有哪些段"的唯一出口——一行清单条目同时给出墙钟锚点（URI 里的 `ts_ms`）与媒体长度
-    （EXTINF），不需要跟文件系统 join。**不枚举目录**：盘上有文件而清单无条目的不是段。
-
-    Raises:
-        ValueError: track 非法。
-    """
-    _layout.require_track(track)
-
-    out: List[Segment] = []
-    for name, duration_s in _m3u8.entries(_layout.playlist_path(run, track)):
-        ref = _layout.parse_segment_name(name)
-        if ref is None or ref.track != track:
-            # 手写进来的条目 / 别的轨的段名：不是本轨的合法段，跳过而不抛
-            continue
-        out.append(Segment(ref=ref, duration_s=duration_s))
-
-    # 清单只追加，所以清单顺序本就是时序；仍显式排一次，因为**升序是返回值的契约**，
-    # 下游的 `bisect_right - 1` 段级定位直接建立在它上面。
-    #
-    # 但排序**不能静悄悄地**：写侧的 `tfdt` 是按**清单顺序**累加 EXTINF 算出来的
-    # （`_write` 的 ② adjust 步），媒体轴上的落点也按同样顺序推。两者只在"清单顺序 ==
-    # ts 顺序"时一致，而那个前提恰好是 `_write` 反复警告的并发失效点（同 step 并发写 →
-    # tfdt 碰撞）。真出现逆序时，这里排一下会让读侧算出的媒体偏移与文件里实际的 tfdt
-    # 对不上——seek 到错误的帧，且不报错。所以要留一条日志，把静默错变成查得到的异常。
-    if any(a.ref.ts_ms > b.ref.ts_ms for a, b in zip(out, out[1:])):
-        logger.warning(
-            "[storage.hls] 清单顺序与 ts 顺序不一致，已重排；tfdt 可能与媒体轴落点对不上: "
-            "task_id=%s step_id=%s track=%s",
-            run.task_id, run.step_id, track,
-        )
-        out.sort(key=lambda s: s.ref.ts_ms)
-    return out
+class NoSegments(Exception):
+    """该轨没有已发布段（空清单 / 只登记了头）。"""
 
 
-def list_segments_in_range(
-    run: RunIdentity,
-    track: str,
-    *,
-    start_ts: Optional[float] = None,
-    end_ts: Optional[float] = None,
-) -> List[Segment]:
-    """`list_segments` 里落在墙钟区间 `[start_ts, end_ts]` 的那些，按 `ts_ms` 升序。
-
-    Args:
-        run: 该 run。
-        track: 轨道名。
-        start_ts / end_ts: 闭区间的墙钟秒，`None` 表示该侧不设限。
-
-    Returns:
-        段列表；没有段、或区间与任何段都不沾边时返回 `[]`。
-
-    Raises:
-        ValueError: track 非法。
-
-    **判据是段的起始 ts，不是段的覆盖区间**：本函数的用途是给解码省 ffmpeg 调用次数，选宽
-    一点只是多解一段（帧级裁剪会滤掉多余的帧），选窄了才是丢帧。要"与区间严格重叠"的调用方
-    自己拿段尾口径（`ts_s + duration_s`）去筛。
-    """
-    segs = list_segments(run, track)
-    if not segs:
-        return []
-
-    # 要找的是**包含** start_ts 的那一段，故 'right' - 1：'left' 取到的是 start_ts 之后的
-    # 段，且段名 ts_ms 是向下取整值，「start_ts 恰为该段首帧」时它同样会跳过该段 —— 无条件错。
-    # 用 stdlib bisect 而非 np.searchsorted：ts_ms < 2^53 时两者逐值等价。
-    lo = (
-        0
-        if start_ts is None
-        else max(0, bisect_right(segs, start_ts * 1000, key=lambda s: s.ref.ts_ms) - 1)
-    )
-    hi = (
-        len(segs) - 1
-        if end_ts is None
-        else bisect_right(segs, end_ts * 1000, key=lambda s: s.ref.ts_ms) - 1
-    )
-    if lo > hi:  # end_ts 早于首段起点时 hi = -1，在此被拦下；刻意不 clamp 成 0
-        return []
-
-    return segs[lo : hi + 1]
-
-
-def query_timeline(run: RunIdentity, track: str) -> MediaTimeline:
-    """读该轨清单并展开成媒体轴：段的媒体落点 = 此前所有 EXTINF 之和。清单缺失得空轨。
-
-        tl = hls.query_timeline(run, "raw")
-
-    累加用 float 秒、只在出口取整到 ms（逐段取整再累加，误差随段数线性累积）。**无损依赖
-    EXTINF 落盘精度是 ms 整数倍**（`_m3u8.entry()` 的 `:.3f`）：改了那个精度这里要换成整数
-    累加，否则段间 ±1ms 错位，`select()` 在边界漏段。
-
-    Raises:
-        ValueError: track 非法。
-    """
-    placed: List[PlacedSegment] = []
-    cursor_s = 0.0
-    for seg in list_segments(run, track):
-        placed.append(PlacedSegment(seg=seg, media_start_ms=int(round(cursor_s * 1000))))
-        cursor_s += seg.duration_s
-    return MediaTimeline(placed)
-
-
-def query_span(run: RunIdentity, tracks: Sequence[str] = _layout.TRACKS) -> Optional[HlsSpan]:
-    """`tracks` 各轨的段在墙钟上的并集跨度；全都没段返回 `None`。
-
-        span = hls.query_span(run)                 # 双轨并集
-        span = hls.query_span(run, ("raw",))       # 只看 raw
-
-    段尾 = 段起点 + round(EXTINF)，与 `<video>.duration` 同源。
-
-    Raises:
-        ValueError: track 非法。
-    """
-    present: List[str] = []
-    start_ms: Optional[int] = None
-    last_start_ms = end_ms = 0
-    for track in tracks:
-        segs = list_segments(run, track)
-        if not segs:
-            continue
-        present.append(track)
-        # list_segments 升序是契约，首末即最早 / 最晚起点；段尾仍逐段取 max（EXTINF 不等长）
-        first, last = segs[0].ref.ts_ms, segs[-1].ref.ts_ms
-        track_end = max(s.ref.ts_ms + int(round(s.duration_s * 1000)) for s in segs)
-        if start_ms is None:
-            start_ms, last_start_ms, end_ms = first, last, track_end
-        else:
-            start_ms = min(start_ms, first)
-            last_start_ms = max(last_start_ms, last)
-            end_ms = max(end_ms, track_end)
-    if start_ms is None:
-        return None
-    return HlsSpan(
-        tracks=tuple(present), start_ms=start_ms, last_start_ms=last_start_ms, end_ms=end_ms,
-    )
-
-
-def query_has_segments(run: RunIdentity, track: str) -> bool:
-    """该轨清单里有没有段（盘上有文件不算，同 `list_segments`）。
-
-    Raises:
-        ValueError: track 非法。
-    """
-    return bool(list_segments(run, track))
+class SegmentMissing(Exception):
+    """段未登记在已发布清单中，或清单登记了但文件不在盘上。"""
 
 
 class InitMissing(Exception):
     """缺该轨 init 段：fMP4 fragment 没有 codec init，无法解码 / 导出。"""
+
+
+@dataclass(frozen=True)
+class _SegmentRow:
+    """清单里的一行：段键 + 原始 EXTINF 秒值（渲染与导出保留这个精度）。"""
+
+    start_ms: int
+    duration_s: float
+
+
+@dataclass(frozen=True)
+class _TrackSnapshot:
+    """同一次清单读取派生的轨道快照与原始行。"""
+
+    meta: TrackMeta
+    rows: Tuple[_SegmentRow, ...]
+
+
+def _read_snapshot(run: RunIdentity, track: str) -> _TrackSnapshot:
+    """读一次清单，构造 `TrackMeta` 与保留原始时长的行元组。包内入口。
+
+    Raises:
+        ValueError: track 非法。
+        PlaylistCorrupt: 清单内容不完整或含非法段身份。
+        OSError: 清单读取失败（权限 / 目录 / 设备）。
+    """
+    _layout.require_track(track)
+    playlist = _layout.playlist_path(run, track)
+
+    rows: List[_SegmentRow] = []
+    seen: set[int] = set()
+    last_start_ms: Optional[int] = None
+    for name, duration_s in _m3u8.entries(playlist):
+        start_ms = _layout.parse_segment_start(name, track)
+        if start_ms is None:
+            raise PlaylistCorrupt(
+                f"Playlist entry is not a {track} segment for {run}: {name!r}"
+            )
+        if start_ms in seen:
+            raise PlaylistCorrupt(
+                f"Duplicate segment start_ms {start_ms} in the {track} playlist for {run}"
+            )
+        seen.add(start_ms)
+        if last_start_ms is not None and start_ms < last_start_ms:
+            # 保留播放顺序，不重排：重排会让读侧算出的媒体落点与 fragment 里的 tfdt 对不上。
+            logger.warning(
+                "[storage.hls] %s playlist is not wall-clock ascending; preserving playback order: "
+                "task_id=%s step_id=%s start_ms=%s previous=%s",
+                track, run.task_id, run.step_id, start_ms, last_start_ms,
+            )
+        last_start_ms = start_ms
+        rows.append(_SegmentRow(start_ms=start_ms, duration_s=duration_s))
+
+    segments = tuple(
+        SegmentMeta(
+            start_ms=row.start_ms,
+            duration_ms=int(round(row.duration_s * 1000)),
+        )
+        for row in rows
+    )
+    if segments:
+        wall_start_ms = min(seg.start_ms for seg in segments)
+        wall_end_ms = max(seg.start_ms + seg.duration_ms for seg in segments)
+        media_duration_ms = sum(seg.duration_ms for seg in segments)
+        gap_total_ms = _timeline.gap_total_ms(segments)
+    else:
+        wall_start_ms = None
+        wall_end_ms = None
+        media_duration_ms = 0
+        gap_total_ms = 0
+
+    return _TrackSnapshot(
+        meta=TrackMeta(
+            track=track,  # type: ignore[arg-type]
+            segments=segments,
+            wall_start_ms=wall_start_ms,
+            wall_end_ms=wall_end_ms,
+            media_duration_ms=media_duration_ms,
+            gap_total_ms=gap_total_ms,
+        ),
+        rows=tuple(rows),
+    )
+
+
+def query_track(run: RunIdentity, track: str) -> TrackMeta:
+    """该轨的完整已发布段列表与同源汇总；无清单 / 无段返回空轨。
+
+    查询代表当时已发布内容的快照，不代表录制结束，也不逐个探测段文件。
+
+    Raises:
+        ValueError: track 非法。
+        PlaylistCorrupt: 清单内容损坏。
+        OSError: 清单读取失败。
+    """
+    return _read_snapshot(run, track).meta
+
+
+def build_playlist(
+    run: RunIdentity,
+    track: str,
+    *,
+    uri_encoder: UriEncoder,
+) -> str:
+    """构造浏览器回放的 VOD 清单文本；URI 由上游 `uri_encoder` 决定。
+
+    内部只读一次清单形成快照，再遍历已发布段；`uri_encoder(run, track, None)` 取 init URI，
+    `uri_encoder(run, track, start_ms)` 取段 URI。领域不解释 token、不决定 HTTP 路由、不
+    自行解析 run；回调异常原样上抛，不输出部分清单。
+
+    Raises:
+        NoSegments: 该轨没有已发布段。
+        InitMissing: 缺该轨 init 段。
+        ValueError: track 非法，或编码器返回的 URI 含控制字符 / 空值。
+        PlaylistCorrupt: 清单损坏。
+    """
+    snapshot = _read_snapshot(run, track)
+    if not snapshot.meta.segments:
+        raise NoSegments(f"No {track} segments for {run}")
+    query_init(run, track)
+
+    init_uri = uri_encoder(run, track, None)
+    entries = [
+        _vod.VodEntry(
+            uri=uri_encoder(run, track, row.start_ms),
+            duration_s=row.duration_s,
+            wall_ms=row.start_ms,
+        )
+        for row in snapshot.rows
+    ]
+    return _vod.render_vod(entries, init_uri=init_uri)
+
+
+def query_segment(run: RunIdentity, track: str, start_ms: int) -> Path:
+    """按受控身份定位一个**已发布且文件存在**的段路径。
+
+    先确认 `start_ms` 属于清单里的已发布段，再检查文件；不接收用户文件路径，不替代上游
+    鉴权。返回路径与随后打开文件之间仍有回收竞争。
+
+    Raises:
+        ValueError: track 非法。
+        SegmentMissing: 段未登记，或已登记但文件缺失。
+        PlaylistCorrupt: 清单损坏。
+    """
+    snapshot = _read_snapshot(run, track)
+    if not any(row.start_ms == start_ms for row in snapshot.rows):
+        raise SegmentMissing(
+            f"Segment {start_ms} is not registered in the {track} playlist for {run}"
+        )
+    path = _layout.segment_path(run, track, start_ms)
+    if not path.is_file():
+        raise SegmentMissing(
+            f"Segment {start_ms} is registered in the {track} playlist for {run} "
+            f"but missing on disk"
+        )
+    return path
 
 
 def query_init(run: RunIdentity, track: str) -> Path:
@@ -209,3 +220,33 @@ def query_init(run: RunIdentity, track: str) -> Path:
             "available yet."
         )
     return path
+
+
+def _select_rows(
+    rows: Sequence[_SegmentRow],
+    *,
+    start_ts: Optional[float] = None,
+    end_ts: Optional[float] = None,
+) -> List[_SegmentRow]:
+    """按墙钟闭区间做段级裁剪；判据是段起始 ts，保持清单顺序。包内解码用。
+
+    `None` 表示该侧不设限。起点落在段中部时保留包含它的那一段；终点按段起始筛选。
+    """
+    if not rows:
+        return []
+
+    lo = 0
+    if start_ts is not None:
+        key = start_ts * 1000
+        containing = [index for index, row in enumerate(rows) if row.start_ms <= key]
+        lo = containing[-1] if containing else 0
+
+    hi = len(rows) - 1
+    if end_ts is not None:
+        key = end_ts * 1000
+        containing = [index for index, row in enumerate(rows) if row.start_ms <= key]
+        hi = containing[-1] if containing else -1
+
+    if lo > hi:
+        return []
+    return list(rows[lo : hi + 1])

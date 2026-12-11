@@ -23,7 +23,7 @@
 
 货币是 `app.types` 的跨服务契约：`FrameDetection`（`app.types.detection`）与
 `TemporalEvent` / `TemporalSegment` / `LabelProbs`（`app.types.temporal`）与 `Alarm`（`app.types.alarm`）。本域不出自己的类型——没有「从文件名
-解出来的身份」这种形状（对照 `hls.SegmentRef`），故没有 `types.py`。
+解出来的身份」这种形状（对照 `hls` 的段身份由 `track + start_ms` 组合表达），故没有 `types.py`。
 
 ## 两条调用方必须知道的约束
 

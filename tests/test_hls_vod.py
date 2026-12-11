@@ -1,19 +1,19 @@
 """VOD 清单文本（`app.storage.hls._vod`）：域内唯一格式实现。
 
-纯函数，无落盘、无 fixture。两类断言：
+包内纯函数，无落盘、无 fixture。三类断言：
 
 1. **全文逐字节**（绝对路径形态）：骨架、EXTINF 格式、ENDLIST 与末尾换行一次钉死；
-   段 URI 照渲染不问——"长什么样"是调用方的判断（域内导出给绝对路径，回放给签名 URL），
-   本模块不生成也不改写。
+   段 URI 照渲染不问——"长什么样"是调用方的判断（域内导出给绝对路径，回放给签名 URL）。
 2. **硬格式约束**：`init_uri` 必填（漏传该是 TypeError，不是运行时才炸）、
    `TARGETDURATION` 用 ceil（round 会违反 RFC 8216）。
+3. **URI 注入防护**：空 URI / CR/LF / 控制字符 / 裸引号拒绝。
 
 `docs/api` 的回放契约（签名 URL 形态）由 `tests/test_traceback_router.py` 覆盖。
 """
 
 import pytest
 
-from app.storage.hls import VodEntry, render_vod
+from app.storage.hls._vod import VodEntry, render_vod
 
 
 class TestRenderVod:
@@ -74,3 +74,15 @@ class TestRenderVod:
     def test_target_duration_is_ceil_with_floor_one(self, longest, expected):
         entries = [VodEntry("a.mp4", 0.5), VodEntry("b.mp4", longest)]
         assert f"#EXT-X-TARGETDURATION:{expected}" in render_vod(entries, init_uri="raw_init.mp4")
+
+
+class TestUriInjectionGuard:
+    @pytest.mark.parametrize("bad", ["", "a\nb", "a\rb", "a\x00b", 'a"b'])
+    def test_rejects_bad_segment_uri(self, bad):
+        with pytest.raises(ValueError):
+            render_vod([VodEntry(bad, 1.0)], init_uri="raw_init.mp4")
+
+    @pytest.mark.parametrize("bad", ["", "a\nb", 'a"b'])
+    def test_rejects_bad_init_uri(self, bad):
+        with pytest.raises(ValueError):
+            render_vod([VodEntry("a.mp4", 1.0)], init_uri=bad)

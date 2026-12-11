@@ -198,7 +198,7 @@ def _list_raw_runs(task_id: int) -> List[RunIdentity]:
     """
     return [
         run for run in runs.query_latest_by_step(task_id)
-        if hls.query_has_segments(run, "raw")
+        if hls.query_track(run, "raw").segments
     ]
 
 
@@ -237,7 +237,8 @@ def _storage_task_to_item(task_id: int, raw_runs: List[RunIdentity]) -> LabTaskI
     - source_ip=None, status="unknown", step_id/current_step 留空（不推断）
     - start_time = 各 raw 轨首段起点的最小值；updated_time = 各 raw 轨**段尾**的最大值（ms）
     """
-    spans = [sp for sp in (hls.query_span(run, ("raw",)) for run in raw_runs) if sp is not None]
+    metas = [hls.query_track(run, "raw") for run in raw_runs]
+    present = [meta for meta in metas if meta.segments]
 
     return LabTaskItem(
         task_id=task_id,
@@ -245,8 +246,8 @@ def _storage_task_to_item(task_id: int, raw_runs: List[RunIdentity]) -> LabTaskI
         current_step=None,
         step_id=None,
         status="unknown",
-        updated_time=max(sp.end_ms for sp in spans) if spans else None,
-        start_time=min(sp.start_ms for sp in spans) if spans else None,
+        updated_time=max(meta.wall_end_ms for meta in present) if present else None,
+        start_time=min(meta.wall_start_ms for meta in present) if present else None,
         end_time=None,
         raw_steps=[run.step_id for run in raw_runs],
         run_ids={run.step_id: run.run_id for run in raw_runs},
@@ -413,7 +414,7 @@ async def submit_clips(req: LabSubmitRequest) -> LabSubmitResponse:
 
     # ---- 段存在性（404）----
     run = resolve_run(req.task_id, req.step_id, req.run_id)
-    if run is None or not hls.query_has_segments(run, "raw"):
+    if run is None or not hls.query_track(run, "raw").segments:
         raise NotFoundError(
             f"No raw segments for task_id={req.task_id}, step_id={req.step_id}",
             resource_type="Segments",

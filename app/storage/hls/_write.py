@@ -1,12 +1,12 @@
 """本域的写侧动作：`insert_segment`（写一段）。
 
 `insert_segment` 一次调用，从内存帧序列到 `hls/` 目录里一个可播的段：调用方交出
-`Sequence[Frame]`，拿回这段的身份键。中间五步（编码、位置修补、索引、init、清单）
-全在层内，**没有一步漏到签名上**。
+`Sequence[Frame]`，拿回这段的 `SegmentMeta`（墙钟起点 + 清单媒体时长）。中间五步（编码、
+位置修补、索引、init、清单）全在层内，**没有一步漏到签名上**。
 
 ## 事务形态：路线 A（规范 `docs/kb/DESIGN_STORAGE_LAYER.md` §5）
 
-    ① stage    在 {run}/hls/.stage_{track}_{ts_ms}/ 里造产物
+    ① stage    在 {run}/hls/.stage_{track}_{start_ms}/ 里造产物
                └ 帧经 stdin 灌 ffmpeg，一次编码得 fragment + init（_fmp4.encode）
     ② adjust   读既有清单求累计 EXTINF → hex-patch fragment 的 tfdt（位置相关）
     ③ commit   按 W8 的顺序把 stage 里的东西搬进域目录并登记：
@@ -14,13 +14,16 @@
     任一步异常 → 删 stage、不 rename、不登记，原异常上抛
 
 **必须分 stage**：段文件名一出现读侧就认为它是合法产物，原地编码会留下一个"文件在、但 tfdt
-还没修补"的窗口。`.stage_` 开头既不匹配段正则、也不是文件。
+还没修补"的窗口。`.stage_` 开头既不匹配段名正则、也不是文件。
 
 **commit 的顺序（三条写反都不报错）**：
 
     sidecar 先于段文件      反过来会留下「段可见但索引未就位」的窗口，离线反查此时拿不到 ts
     init 先于清单头         清单头里的 EXT-X-MAP 指着 init，指向一个不存在的文件 = 播放器直接报错
     段文件先于清单条目      清单有行无文件 = 播放器直接报错
+
+**重复段直接拒绝**：同一 `(run, track, start_ms)` 已存在段文件或清单条目时抛 `SegmentExists`，
+不覆盖、不返回幂等成功。重试只在失败清理后、目标名尚未出现时才有意义。
 
 ## 并发：**本域不持锁，串行由调用侧的队列构造**
 
@@ -47,17 +50,21 @@ from app.types.frame import Frame
 from app.types.run import RunIdentity
 
 from . import _encode, _fmp4, _idx, _layout, _m3u8
-from ._layout import SegmentRef
+from .types import SegmentMeta
 
 logger = logging.getLogger(__name__)
+
+
+class SegmentExists(Exception):
+    """同一 `(run, track, start_ms)` 的段已存在；拒绝覆盖。"""
 
 
 def insert_segment(
     run: RunIdentity,
     track: str,
     frames: Sequence[Frame],
-) -> SegmentRef:
-    """把一段帧写成该 step 下 `track` 轨的一个 HLS 段，返回它的身份键。
+) -> SegmentMeta:
+    """把一段帧写成该 run 下 `track` 轨的一个 HLS 段，返回它的元信息。
 
     Args:
         run: 写入哪个 run。只建 `{run}/hls/` 这一级，run 目录不在即 `FileNotFoundError`
@@ -67,12 +74,14 @@ def insert_segment(
         frames: 该段的帧序列，按时间升序。段的起始时刻取首帧 ts。
 
     Returns:
-        `SegmentRef(track, ts_ms)` —— 段在本 step 内的身份键，可用它经 `segment_path`
-        等定位函数拿到任一产物的路径。
+        `SegmentMeta(start_ms, duration_ms)` —— 段键与清单媒体时长。完整身份由外部的
+        `run`、本函数的 `track` 和 `start_ms` 组合得到。
 
     Raises:
         ValueError: track 非法，`frames` 为空（空段是调用方算错了批次，不当成功），
             或段内帧尺寸不一致。
+        SegmentExists: 同一 `(run, track, start_ms)` 已有段文件或清单条目。
+        PlaylistCorrupt: 既有清单损坏；不按 0 累计 tfdt，也不发布本段。
         OSError: 建目录 / 落盘失败。
         subprocess.CalledProcessError | subprocess.TimeoutExpired | FileNotFoundError:
             ffmpeg 非零退出 / 超时 / 机器上没有 ffmpeg。
@@ -81,25 +90,34 @@ def insert_segment(
     失败要不要重试是调用方的策略；本层只保证如实抛出，且失败时域目录里不多一个产物。
     两档失败的处置刻意不同：**tfdt 改写失败整段作废**（tfdt 没修好的 fragment 进了清单会
     覆盖前段的画面，且它只在 fragment 结构与预期不符时发生，属系统性问题）；**sidecar 写
-    失败只 warning**（它只服务离线反查，读侧本就容忍缺 sidecar）。
+    失败只 warning**（它只服务离线反查，读侧本就把缺 sidecar 视为该段不可反查）。
     """
     _layout.require_track(track)
     if not frames:
         raise ValueError(f"frames 为空，无法生成段: {run} track={track}")
 
     start_ts = frames[0].timestamp
-    ref = SegmentRef(track=track, ts_ms=_layout.ts_to_ms(start_ts))
+    start_ms = _layout.ts_to_ms(start_ts)
+    segment_name = _layout.segment_name(track, start_ms)
+    playlist = _layout.playlist_path(run, track)
+
+    # 重复段在编码前就拒绝：不覆盖、不把同名段当成幂等成功。
+    if os.path.lexists(_layout.segment_path(run, track, start_ms)):
+        raise SegmentExists(f"Segment already exists: {segment_name} for {run}")
+    if _m3u8.has_entry(playlist, segment_name):
+        raise SegmentExists(
+            f"Segment already registered in the {track} playlist: {segment_name} for {run}"
+        )
 
     # 编码帧率与媒体时长同源：ffmpeg -framerate 用它、EXTINF 用它、tfdt 由 EXTINF 累加而来。
     fps = _encode.effective_fps(frames)
     duration_s = _encode.media_duration(len(frames), fps)
 
     # create=True 只在这里做一次，顺带把 hls/ 建出来（域名白名单在 `_root` 那步校验）
-    segment_target = _layout.segment_path(run, ref, create=True)
+    segment_target = _layout.segment_path(run, track, start_ms, create=True)
     init_target = _layout.init_path(run, track)
-    playlist = _layout.playlist_path(run, track)
 
-    stage = _layout.stage_dir(run, ref)
+    stage = _layout.stage_dir(run, track, start_ms)
     # 入口清一次即幂等：同键重试会复用同一个目录名，不清则上次的半成品还在里面
     shutil.rmtree(stage, ignore_errors=True)
     stage.mkdir()
@@ -122,7 +140,7 @@ def insert_segment(
             # 只有 raw 轨产出 sidecar：processed 是渲染结果、离线不消费
             try:
                 _idx.write(
-                    _layout.sidecar_path(run, ref),
+                    _layout.sidecar_path(run, track, start_ms),
                     [frame.timestamp for frame in frames],
                 )
             except OSError as e:
@@ -144,7 +162,6 @@ def insert_segment(
 
     logger.info(
         "[storage.hls] 段已落盘: task_id=%s step_id=%s %s frames=%d duration=%.3fs fps=%.2f",
-        run.task_id, run.step_id, _layout.segment_name(ref), len(frames), duration_s, fps,
+        run.task_id, run.step_id, segment_name, len(frames), duration_s, fps,
     )
-    return ref
-
+    return SegmentMeta(start_ms=start_ms, duration_ms=int(round(duration_s * 1000)))

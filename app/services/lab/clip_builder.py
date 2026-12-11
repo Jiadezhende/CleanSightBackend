@@ -57,8 +57,9 @@ def build_clip(
         raise ClipBuildError(f"Clip duration {duration_ms} ms exceeds max {max_duration_ms} ms")
     try:
         return hls.export_clip(
-            run, RAW_TRACK,
-            start_media_ms=clip.start_media_ms, end_media_ms=clip.end_media_ms,
+            run,
+            RAW_TRACK,
+            hls.MediaRange(clip.start_media_ms, clip.end_media_ms),
             output_path=output_path,
         )
     except hls.ExportRangeGapError as e:

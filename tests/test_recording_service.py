@@ -682,7 +682,8 @@ def _external_tools_available() -> bool:
 @pytest.mark.skipif(not _external_tools_available(), reason="需要 cv2 与项目自带 ffmpeg")
 class TestEndToEnd:
     def test_two_segments_land_in_the_hls_domain_dir(self, tmp_storage, live_service):
-        from app.storage import hls, runs
+        from app.storage import runs
+        from app.storage.hls import _layout
 
         cq = FakeCQ(run=runs.allocate(1, 2))
         svc = live_service(FakeClients({1: cq}))
@@ -702,5 +703,5 @@ class TestEndToEnd:
             "raw_segment_1700000.mp4",
             "raw_segment_1800000.mp4",
         ]
-        playlist = hls.playlist_path(cq.run, "raw").read_text(encoding="utf-8")
+        playlist = _layout.playlist_path(cq.run, "raw").read_text(encoding="utf-8")
         assert playlist.count("#EXTINF:") == 2
