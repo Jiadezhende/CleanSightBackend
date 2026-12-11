@@ -7,6 +7,9 @@
 storage:
   enable_cleanup: true            # 是否启用自动清理（设为 true 以启用 TTL 清理）
   cleanup_days: 15                 # 保留天数：status=completed 且超过此天数的任务目录将被删除
+  enable_export_cleanup: true     # 导出产物独立回收开关
+  export_ttl_seconds: 1800        # 任务结束后保留 30 分钟
+  export_cleanup_interval_seconds: 60
   cleanup_interval_seconds: 3600  # 清理扫描间隔（秒），默认每小时一次
 
 # 告警持久化配置

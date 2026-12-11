@@ -8,7 +8,10 @@
 
 缺省 `run_id` 时 `resolve_run` 返回 None 而不是 404：老前端不带 `run_id`，各端点对「这个 step
 没数据」原有的响应（404 / 全 0）保持不变，由调用方按原样处理。
+
 """
+
+from __future__ import annotations
 
 from typing import Optional, Tuple
 
@@ -42,22 +45,31 @@ def no_run(task_id: int, step_id: int) -> NotFoundError:
 
 
 def resolve_timeline(
-    task_id: int, step_id: int, run_id: Optional[int], track: str
+    task_id: int, step_id: int, run_id: Optional[int], track: hls.Track
 ) -> Tuple[RunIdentity, hls.MediaTimeline]:
-    """`resolve_run` + 该轨媒体轴；无可见 run 或该轨无段 → 404（Segments）。点名不中的 404 同 `resolve_run`。"""
+    """`resolve_run` + 该轨轨道快照展开的媒体轴；无可见 run 或该轨无段 → 404（Segments）。"""
     run = resolve_run(task_id, step_id, run_id)
-    timeline = hls.query_timeline(run, track) if run is not None else hls.MediaTimeline([])
-    if not timeline:
+    if run is None:
         raise NotFoundError(
-            f"No {track} segments for task {task_id} step {step_id}",
+            f"No {track.value} segments for task {task_id} step {step_id}",
             resource_type="Segments",
-            resource_id=f"task={task_id},step={step_id},track={track}",
+            resource_id=f"task={task_id},step={step_id},track={track.value}",
         )
-    return run, timeline
+    meta = hls.query_track(run, track)
+    if not meta.segments:
+        raise NotFoundError(
+            f"No {track.value} segments for task {task_id} step {step_id}",
+            resource_type="Segments",
+            resource_id=f"task={task_id},step={step_id},track={track.value}",
+        )
+    return run, hls.build_timeline(meta)
 
 
 def resolve_media_run(payload: MediaTokenPayload) -> RunIdentity:
-    """token 锁定的 run（缺 `run_id` 的旧 token 按最新可见 run）；run 已回收或不存在 → 404。
+    """token 锁定的 run；token 不带 `run_id` 时按最新可见 run 解析。run 已回收或不存在 → 404。
+
+    `sign` 允许不传 `run_id`（媒体路由据此回落）。上一版载荷里的文件名已不再编码身份，换版后
+    旧 token 不可能通过校验，故这条回落只剩"签发侧主动不锁定"这一种来源。
 
     不并进 `resolve_run`：媒体路由对「run 不在」一律回 `HTTPException` 的
     "Media file not found"，不分点名 / 缺省，也不走 `NotFoundError` 的结构化错误体。

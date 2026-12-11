@@ -2,8 +2,8 @@
 HLS 帧反查（storage.hls 读侧）端到端 round-trip 测试
 
 不需要后端服务、RTSP、数据库或推理引擎，只需 FFmpeg：
-直接调 `hls.insert_segment` 走真实写路径落 fMP4 段 + `.idx` sidecar 到 `{step}/{run_id}/hls/`，
-再用 `hls.iter_frames` / `hls.read_segment` 按 ts 读回，逐帧比对。
+直接调 `hls.insert_segment` 走真实写路径落 fMP4 段 + `.timestamps.f64` 逐帧时间戳 到 `{step}/{run_id}/hls/`，
+再用 `hls.iter_frames` / 包内 `_decode._read_segment` 按 ts 读回，逐帧比对。
 
 **这是唯一能抓「ts ↔ 像素错配」的手段**：帧内中心色块编码了 frame_id
 （三通道 16 阶量化，抗 H.264 有损压缩），读回后解码 id 与期望 gid 逐帧比。
@@ -15,7 +15,7 @@ ffmpeg，抓不到「解码出来的像素是不是那一帧」——两者互�
 
 参数:
     --task_id <int>  测试任务 ID（默认 9900002，避开真实数据）
-    --keep           保留生成的 database/{task_id}/ 目录（默认结束即删）
+    --keep           保留生成的隔离临时存储目录（默认结束即删）
 
 测试项（括号内为修复前的实测表现，见 docs/update/20260901_FRAME_TRACKER_BOUNDARY_FIX.md）:
     T1  全量遍历 ts 位级相等 + 像素 id 逐帧匹配   （修复前 1651/1800，末段整段丢失）
@@ -23,7 +23,7 @@ ffmpeg，抓不到「解码出来的像素是不是那一帧」——两者互�
     T3  区间起点恰为段首帧                        （修复前同样被跳过：ts_ms 向下取整）
     T4  跨段区间帧数精确                          （修复前 221 帧只出 171）
     T5  越界区间返回空
-    T6  缺 sidecar 只跳过该段、其余照常                （修复前整条迭代中断）
+    T6  缺逐帧时间戳文件时显式失败
     T7  返回帧可写（下游 cv2 原地操作）           （修复前 np.frombuffer 只读）
     T8  自定义尺寸生效
     T9  processed 轨直接 ValueError（只服务 raw 轨）
@@ -32,6 +32,8 @@ ffmpeg，抓不到「解码出来的像素是不是那一帧」——两者互�
 from __future__ import annotations
 
 import argparse
+import os
+import tempfile
 import shutil
 import sys
 import time
@@ -41,11 +43,18 @@ from typing import Callable, List, Tuple
 import cv2
 import numpy as np
 
+os.environ.update({
+    "CLEANSIGHT_DB_HOST": "db.invalid", "CLEANSIGHT_DB_PORT": "5432",
+    "CLEANSIGHT_DB_NAME": "test", "CLEANSIGHT_DB_USER": "test",
+    "CLEANSIGHT_DB_PASSWORD": "test", "CLEANSIGHT_ALARM_REPORT_URL": "http://alarm.invalid/report",
+})
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.types.frame import Frame
 from app.settings import settings
 from app.storage import hls, runs
+from app.storage.hls import Track
+from app.storage.hls import _decode, _layout
 
 # ---------------------------------------------------------------------------
 # 测试数据参数
@@ -96,7 +105,7 @@ def ts_of(gid: int) -> float:
 
 def hls_dir(task_id: int) -> Path:
     """本测试的落盘目录 —— 该 step 最新可见 run 的 `hls/`。"""
-    return hls.init_path(runs.query(task_id, STEP_ID), "raw").parent
+    return _layout.init_path(runs.query(task_id, STEP_ID), Track.RAW).parent
 
 
 def seed(task_id: int) -> None:
@@ -109,25 +118,25 @@ def seed(task_id: int) -> None:
     for s in range(N_SEG):
         gids = range(s * FRAMES_PER_SEG, (s + 1) * FRAMES_PER_SEG)
         hls.insert_segment(
-            run, "raw",
+            run, Track.RAW,
             [Frame(timestamp=ts_of(g), frame=make_frame(g)) for g in gids],
         )
     dt = time.perf_counter() - t0
 
     d = hls_dir(task_id)
     mp4s = sorted(d.glob("raw_segment_*.mp4"))
-    idxs = sorted(d.glob("raw_segment_*.idx"))
+    timestamp_files = sorted(d.glob("raw_segment_*.timestamps.f64"))
     size = sum(p.stat().st_size for p in mp4s)
-    print(f"造数：{len(mp4s)} 段 / {len(idxs)} sidecar / {TOTAL} 帧，"
-          f"{dt:.1f}s，视频 {size / 1e6:.1f}MB，索引 {sum(p.stat().st_size for p in idxs) / 1e3:.1f}KB")
-    assert len(mp4s) == N_SEG and len(idxs) == N_SEG, "写路径没产出预期数量的段/sidecar"
+    print(f"造数：{len(mp4s)} 段 / {len(timestamp_files)} 逐帧时间戳 / {TOTAL} 帧，"
+          f"{dt:.1f}s，视频 {size / 1e6:.1f}MB，索引 {sum(p.stat().st_size for p in timestamp_files) / 1e3:.1f}KB")
+    assert len(mp4s) == N_SEG and len(timestamp_files) == N_SEG, "写路径没产出预期数量的段/逐帧时间戳"
 
-    # 前置断言：sidecar 必须位级等于写入的 ts，否则后面所有对齐结论都无意义
-    for s, p in enumerate(idxs):
+    # 前置断言：逐帧时间戳 必须位级等于写入的 ts，否则后面所有对齐结论都无意义
+    for s, p in enumerate(timestamp_files):
         arr = np.fromfile(p, dtype=np.float64)
         exp = np.array([ts_of(s * FRAMES_PER_SEG + i) for i in range(FRAMES_PER_SEG)])
-        assert np.array_equal(arr, exp), f"sidecar {p.name} 与源 ts 不位级一致"
-    print("前置：sidecar 与源 ts 位级一致 ✅\n")
+        assert np.array_equal(arr, exp), f"逐帧时间戳 {p.name} 与源 ts 不位级一致"
+    print("前置：逐帧时间戳 与源 ts 位级一致 ✅\n")
 
 
 # ---------------------------------------------------------------------------
@@ -148,7 +157,7 @@ def build_checks(task_id: int) -> List[Tuple[str, Callable[[], str]]]:
         frames = list(scan())
         assert len(frames) == TOTAL, f"帧数 {len(frames)} != {TOTAL}"
         got_ts = [f.timestamp for f in frames]
-        assert got_ts == [ts_of(g) for g in range(TOTAL)], "ts 序列与 sidecar 不位级一致"
+        assert got_ts == [ts_of(g) for g in range(TOTAL)], "ts 序列与 逐帧时间戳 不位级一致"
         mism = [(g, decode_id(f.frame)) for g, f in enumerate(frames)
                 if decode_id(f.frame) != g]
         assert not mism, f"像素-ts 错配 {len(mism)} 帧，首例 {mism[:3]}"
@@ -178,18 +187,24 @@ def build_checks(task_id: int) -> List[Tuple[str, Callable[[], str]]]:
         assert list(scan(BASE_TS - 100, BASE_TS - 50)) == [], "早于首段的区间应为空"
         return "越界（两侧）均返回空"
 
-    def t6_missing_sidecar() -> str:
-        victim = sorted(hls_dir(task_id).glob("raw_segment_*.idx"))[6]
-        bak = victim.with_suffix(".idx.bak")
+    def t6_missing_timestamps() -> str:
+        victim = sorted(hls_dir(task_id).glob("raw_segment_*.timestamps.f64"))[6]
+        bak = victim.with_name(victim.name + ".bak")
         victim.rename(bak)
+        got = []
+        raised = False
         try:
-            got = [f.timestamp for f in scan()]
+            try:
+                for frame in scan():
+                    got.append(frame.timestamp)
+            except hls.FrameTimestampsMissing:
+                raised = True
         finally:
             bak.rename(victim)
-        exp = [ts_of(g) for g in range(TOTAL)
-               if not (6 * FRAMES_PER_SEG <= g < 7 * FRAMES_PER_SEG)]
-        assert got == exp, f"应剩 {len(exp)} 帧，实得 {len(got)}（缺一段索引不该打断整条迭代）"
-        return f"仅丢该段 {FRAMES_PER_SEG} 帧，其余 {len(exp)} 帧照常"
+        exp = [ts_of(g) for g in range(6 * FRAMES_PER_SEG)]
+        assert raised, "缺 逐帧时间戳 应抛 FrameTimestampsMissing，实际静默通过"
+        assert got == exp, f"缺索引之前的 {len(exp)} 帧应照常产出，实得 {len(got)}"
+        return f"缺第 7 段索引 → 前 {len(exp)} 帧照常，随后 FrameTimestampsMissing"
 
     def t7_writeable() -> str:
         f = next(iter(scan(ts_of(0), ts_of(0))))
@@ -203,11 +218,12 @@ def build_checks(task_id: int) -> List[Tuple[str, Callable[[], str]]]:
         return "scale=320:320 生效（不保持宽高比，调用方自负）"
 
     def t9_processed_rejected() -> str:
-        """解码只服务 raw 轨：processed 不落 sidecar，给不出带墙钟 ts 的帧。
+        """解码只服务 raw 轨：processed 不落 逐帧时间戳，给不出带墙钟 ts 的帧。
         「这条路不通」必须与「这段没数据」分得开，故是 ValueError 而非空迭代器。"""
-        ref = hls.SegmentRef(track="processed", ts_ms=hls.ts_to_ms(ts_of(0)))
         try:
-            hls.read_segment(run, ref, width=W, height=H)
+            _decode._read_segment(
+                run, Track.PROCESSED, 0, width=W, height=H,
+            )
         except ValueError:
             return "processed 轨直接 ValueError，不静默返回空"
         raise AssertionError("processed 轨应抛 ValueError，实际静默通过")
@@ -218,7 +234,7 @@ def build_checks(task_id: int) -> List[Tuple[str, Callable[[], str]]]:
         ("T3  区间起点恰为段首帧", t3_exact_seg_start),
         ("T4  跨段区间", t4_cross_seg),
         ("T5  越界区间", t5_out_of_range),
-        ("T6  缺 sidecar 降级", t6_missing_sidecar),
+        ("T6  缺 逐帧时间戳 显式失败", t6_missing_timestamps),
         ("T7  返回帧可写性", t7_writeable),
         ("T8  自定义尺寸", t8_scale),
         ("T9  processed 轨拒绝", t9_processed_rejected),
@@ -249,18 +265,21 @@ def main() -> None:
     parser.add_argument("--task_id", type=int, default=9900002,
                         help="测试任务 ID（默认 9900002，避开真实数据）")
     parser.add_argument("--keep", action="store_true",
-                        help="保留生成的 database/{task_id}/ 目录")
+                        help="保留生成的隔离临时存储目录")
     args = parser.parse_args()
 
-    target = settings.storage_base_dir / str(args.task_id)
+    temporary = None if args.keep else tempfile.TemporaryDirectory(prefix="hls-roundtrip-")
+    storage_root = Path(tempfile.mkdtemp(prefix="hls-roundtrip-")) if args.keep else Path(temporary.name)
+    previous_storage = settings.storage_dir
+    settings.storage_dir = str(storage_root)
+    print(f"隔离存储根：{storage_root}")
     try:
         seed(args.task_id)
         ok = run(args.task_id)
     finally:
-        # 不留残迹：storage.tasks.list_task_ids 会把它当成真实任务列出来
-        if not args.keep and target.exists():
-            shutil.rmtree(target)
-            print(f"已清理 {target}")
+        settings.storage_dir = previous_storage
+        if temporary is not None:
+            temporary.cleanup()
     sys.exit(0 if ok else 1)
 
 

@@ -60,8 +60,3 @@ export function adaptViolation(it, i) {
     wallMs: null,
   };
 }
-
-/** timeline 的断流点：媒体轴上宽度为零的位置 + 墙钟空洞两端。 */
-export function adaptGap(g) {
-  return { mediaMs: g.media_ms, wallFromMs: g.wall_from_ms, wallToMs: g.wall_to_ms, gapMs: g.gap_ms };
-}

@@ -10,17 +10,17 @@ URL 不暴露文件系统路径，避免越权枚举。
 
 Token 校验由 MediaToken（HMAC-SHA256 + 短 TTL）完成。
 
-**外部字符串从不进入路径拼接**：token 里的 filename 先由 `hls.parse_segment_name` /
-`hls.parse_init_name` 解成身份键（`SegmentRef` / track），解不出就 400；路径一律由
-`hls.segment_path` / `hls.init_path` 按落盘结构重建。故这里没有 `relative_to(base)`
-那类事后越界检查——能拼出来的路径只可能落在该 run 的 `hls/` 域目录里。
+**token 里没有外部字符串**：载荷是领域身份（`track` / `ts_ms`），由 `MediaToken` 验签并校验
+形状，`track` 在此转换为 `hls.Track`，非法即 400；路径一律由 `hls.query_segment` /
+`hls.query_init` 按领域身份定位。故这里没有 `relative_to(base)` 那类事后越界检查。
+`query_segment` 同时确认段已登记在清单且文件存在；`query_init` 只返回已确认存在的 init
+路径。缺文件由它们抛领域异常，本层映射成与其他媒体文件一致的 404。
 
-run 取自 token 的 `run_id`（签发清单时锁定）；缺它的旧 token 按最新可见 run 解析。run 已被
+run 取自 token 的 `run_id`（签发清单时锁定）；token 不带它时按最新可见 run 解析。run 已被
 回收 → 404。
 """
 
 import logging
-from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Path as PathParam
 from fastapi.responses import FileResponse
@@ -34,24 +34,17 @@ router = APIRouter(prefix="/media", tags=["media"])
 logger = logging.getLogger(__name__)
 
 
-def _reject(task_id: int, step_id: int, filename: str, detail: str) -> HTTPException:
-    """token 里的 filename 不是合法产物名 —— 记一条 warning 并给出 400。
+def _reject(task_id: int, step_id: int, track: str, detail: str) -> HTTPException:
+    """token 里的 track 不是本域轨道 —— 记一条 warning 并给出 400。
 
-    签发侧（`MediaToken.sign`）已经拒过带分隔符的名字，走到这里说明 token 不是本服务签
-    的正常流程产物（伪造、或签发方改了命名约定），故按可疑请求记 warning。
+    签发侧已由 `traceback` 的 Query 模式限定 `raw|processed`，走到这里说明 token 不是本服务
+    签的正常流程产物（伪造、或签发方改了约定），故按可疑请求记 warning。
     """
     logger.warning(
-        "[Media] Rejected filename: task_id=%s step_id=%s filename=%r",
-        task_id, step_id, filename,
+        "[Media] Rejected track: task_id=%s step_id=%s track=%r",
+        task_id, step_id, track,
     )
     return HTTPException(status_code=400, detail=detail)
-
-
-def _existing_file(path: Path) -> Path:
-    """产物必须真的在盘上；不在就 404（区别于 400 的"名字非法"）。"""
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="Media file not found")
-    return path
 
 
 @router.get("/segment/{token}")
@@ -63,14 +56,23 @@ async def get_segment(token: str = PathParam(..., description="media segment tok
         logger.info("[Media] Segment token rejected: %s", e)
         raise HTTPException(status_code=403, detail="Invalid or expired token")
 
-    ref = hls.parse_segment_name(payload.filename)
-    if ref is None:
+    try:
+        track = hls.Track(payload.track)
+    except ValueError:
         raise _reject(
-            payload.task_id, payload.step_id, payload.filename,
-            "Token does not point to a segment",
+            payload.task_id, payload.step_id, payload.track,
+            "Token does not point to a valid track",
         )
 
-    path = _existing_file(hls.segment_path(resolve_media_run(payload), ref))
+    # ts_ms 非空由 `MediaToken.verify` 的 kind 组合校验保证（段 token 必带非负 ts_ms）
+    if payload.ts_ms is None:
+        raise HTTPException(status_code=404, detail="Media file not found")
+    try:
+        path = hls.query_segment(
+            resolve_media_run(payload), track, payload.ts_ms,
+        )
+    except hls.SegmentMissing:
+        raise HTTPException(status_code=404, detail="Media file not found") from None
     return FileResponse(
         path=str(path),
         media_type="video/mp4",
@@ -90,15 +92,19 @@ async def get_init(token: str = PathParam(..., description="media init segment t
         logger.info("[Media] Init token rejected: %s", e)
         raise HTTPException(status_code=403, detail="Invalid or expired token")
 
-    # 判据是 `parse_init_name` 而不是 `endswith("init.mp4")` —— 后者放行 `evil_init.mp4`。
-    track = hls.parse_init_name(payload.filename)
-    if track is None:
+    # token 的字符串轨道在 HTTP 边界转换一次。
+    try:
+        track = hls.Track(payload.track)
+    except ValueError:
         raise _reject(
-            payload.task_id, payload.step_id, payload.filename,
-            "Token does not point to init segment",
+            payload.task_id, payload.step_id, payload.track,
+            "Token does not point to a valid track",
         )
 
-    path = _existing_file(hls.init_path(resolve_media_run(payload), track))
+    try:
+        path = hls.query_init(resolve_media_run(payload), track)
+    except hls.InitMissing:
+        raise HTTPException(status_code=404, detail="Media file not found") from None
     return FileResponse(
         path=str(path),
         media_type="video/mp4",

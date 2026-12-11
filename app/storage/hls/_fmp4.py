@@ -23,7 +23,7 @@ import struct
 import subprocess
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterator, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Iterator, NamedTuple, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
     from app.types.frame import Frame
@@ -43,10 +43,11 @@ _TIMEOUT_S = 15
 # stage 目录内的固定文件名。它们**不是产物名**——产物名由 `_layout` 决定，commit 时才 rename
 # 过去；固定命名让编码步不必知道自己在为哪个段服务。
 _INIT_NAME = "init.mp4"
-_FRAGMENT_NAME = "fragment_0.mp4"
 # `-hls_segment_filename` 必须含 %d 模板（即便只有 1 段），配 `-start_number 0` 让产物固定为
 # fragment_0.mp4。
 _FRAGMENT_TEMPLATE = "fragment_%d.mp4"
+_START_NUMBER = 0
+_FRAGMENT_NAME = _FRAGMENT_TEMPLATE % _START_NUMBER
 _PLAYLIST_NAME = "index.m3u8"
 _LOG_NAME = "ffmpeg.log"
 
@@ -55,9 +56,33 @@ _LOG_NAME = "ffmpeg.log"
 _BOX_CONTAINERS = frozenset({b"moov", b"trak", b"mdia", b"moof", b"traf", b"mvex"})
 
 
-def seconds_to_ticks(seconds: float) -> int:
-    """媒体轴秒 → tfdt 的 tick。timescale 是 pin 死的常量，与 init 声明的必然一致。"""
-    return int(round(seconds * TIMESCALE))
+_EFF_FPS_MIN = 1.0
+_EFF_FPS_MAX = 60.0
+_DEGENERATE_FALLBACK_FPS = 15.0
+
+
+class Timing(NamedTuple):
+    fps: float
+    duration_ms: int
+
+
+def timing(frames: Sequence[Frame]) -> Timing:
+    """反推 (N-1)/跨度；无法估计时使用 15 fps。时长 N/fps 只舍入一次。"""
+    if not frames:
+        raise ValueError("frames must not be empty")
+    fps = _DEGENERATE_FALLBACK_FPS
+    if len(frames) > 1:
+        span = frames[-1].timestamp - frames[0].timestamp
+        if span > 0:
+            candidate = (len(frames) - 1) / span
+            if _EFF_FPS_MIN <= candidate <= _EFF_FPS_MAX:
+                fps = candidate
+    return Timing(fps, round(len(frames) * 1000 / fps))
+
+
+def milliseconds_to_ticks(milliseconds: int) -> int:
+    """已发布媒体轴 ms → tfdt tick；固定时间基下每 ms 为 90 tick。"""
+    return milliseconds * (TIMESCALE // 1000)
 
 
 # ── 编码 ─────────────────────────────────────────────────────────────────────────
@@ -66,7 +91,7 @@ def seconds_to_ticks(seconds: float) -> int:
 def encode(stage: Path, frames: Sequence["Frame"], fps: float) -> Tuple[Path, Path]:
     """帧序列经 stdin 以 rawvideo（bgr24）灌给 ffmpeg，一次编码成 fMP4，返回 `(fragment, init)`。
 
-    `fps` 必须是 `_encode.effective_fps(frames)` 的返回值——它同时是 EXTINF 的来源。
+    `fps` 必须是 `timing(frames).fps` 的返回值——它同时是 EXTINF 的来源。
 
     两条 ffmpeg 写法上的硬约束，改了会静默或跨平台炸（背景见 `docs/kb/DESIGN_HLS_TIMELINE.md`）：
 
@@ -75,8 +100,8 @@ def encode(stage: Path, frames: Sequence["Frame"], fps: float) -> Tuple[Path, Pa
     - **`-hls_segment_options video_track_timescale=`** 是唯一能 pin 住 mdhd.timescale 的写法
       （透传给内层 mp4 muxer）；直接给 hls muxer 传 `-video_track_timescale` 会被静默忽略。
 
-    ffmpeg 自己在 stage 里写的那份 `index.m3u8` 本层不用（playlist 由 `_m3u8` 按整条 step 的
-    口径维护），随 stage 目录一起删。
+    ffmpeg 自己在 stage 里写的那份 `index.m3u8` 本层不用（正式段索引由 `_segment_index` 按每轨
+    维护），随 stage 目录一起删。
 
     Raises:
         ValueError: 帧尺寸不一致或不是 3 通道（rawvideo 按首帧尺寸切帧，混入异尺寸帧会整段错位）。
@@ -170,10 +195,9 @@ def _output_args() -> list:
         "-hls_segment_options", f"video_track_timescale={TIMESCALE}",
         "-hls_fmp4_init_filename", _INIT_NAME,
         "-hls_segment_filename", _FRAGMENT_TEMPLATE,
-        "-start_number", "0",
+        "-start_number", str(_START_NUMBER),
         "-hls_time", "99999",
         "-hls_list_size", "0",
-        "-hls_flags", "temp_file",
         "-f", "hls",
         _PLAYLIST_NAME,
     ]

@@ -32,7 +32,7 @@
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |------|------|------|------|------|
 | `step_id` | int | **是** | — | 洗消步骤 id，仅回放该 step；缺失 → 422 |
-| `track` | string | 否 | processed | `raw` \| `processed`；其它值 → 422 |
+| `track` | string | 否 | processed | `raw` \| `processed`；入口转换为轨道枚举，其它值 → 422 |
 | `run_id` | int | 否 | 最新可见 run | 锁定回放哪个 run |
 
 ### 响应 `200`
@@ -70,9 +70,10 @@ http://<host>:8000/media/segment/<token>
 | 状态 | 触发条件 | 响应体形态 |
 |------|---------|-----------|
 | `422` | 缺 `step_id`，或 `track` 非 `raw`/`processed` | `{"detail":[...]}`（FastAPI 校验格式） |
-| `404` | 所解析 run 的该 `track` **清单里一个段都没有**。成因**不分档**：挑错 track、step 不存在 / 无可见 run（缺省 `run_id` 时）、首段仍在转码 | `{"error":"Resource not found","detail":"...","resource_type":"Segments","resource_id":"task=..,step=..,track=.."}` |
+| `404` | 所解析 run 的该 `track` **段索引里一个段都没有**。成因**不分档**：挑错 track、step 不存在 / 无可见 run（缺省 `run_id` 时）、首段仍在转码 | `{"error":"Resource not found","detail":"...","resource_type":"Segments","resource_id":"task=..,step=..,track=.."}` |
 | `404` | 显式 `run_id` 的目录不存在（写错 / 已被 TTL 回收） | 同上，`"resource_type":"Run","resource_id":"task=..,step=..,run=.."` |
 | `503` | 缺 `{track}_init.mp4`（首段仍在 transcode） | `{"detail":{"error":"HLS init segment missing","detail":"..."}}` |
+| `500` | 段索引内容损坏（`SegmentIndexCorrupt`），不能当作空轨 | `{"detail":{"error":"HLS playlist is corrupt"}}` |
 
 > **404 曾分两档，2026-09-20 起只有一档**（段查询收口到清单后，域里已无第二个入口去区分
 > 「盘上没文件」和「有文件没登记」）。body 形态保持结构化不变——**不要**改成裸
@@ -107,11 +108,11 @@ http://<host>:8000/media/segment/<token>
 | 口径 | 字段 | 回答 |
 |------|------|------|
 | **墙钟** | `start_ms` / `end_ms` / `duration_ms` / `events[].ts_ms` | 「这件事几点发生的」——审计、检索、跨 step 对照 |
-| **媒体** | `media_duration_ms` / `gap_total_ms` / `gaps[].media_ms` / `events[].media_offset_ms` | 「在播放器的第几秒」——进度条、标记落点、跳转 |
+| **媒体** | `media_duration_ms` / `gap_total_ms` / `events[].media_offset_ms` | 「在播放器的第几秒」——进度条、标记落点、跳转 |
 
 **进度条必须用媒体坐标。** `<video>.currentTime` 与 `duration` 都是媒体量，而告警的 `ts_ms` 是墙钟；两者混用就是「比例不同尺」——一个断流 20s 的 step 里，指针按墙钟全长走到底也只到 96.7%，告警标记还与画面差整整一个断流时长。媒体轴是**压紧的**墙钟（段间空隙在它上面不存在），换算要清单，只有后端做得了，所以 `media_offset_ms` 由本端点给。
 
-**`media_*` 随 `track` 变**：两轨各自独立切段，Σ EXTINF 不同尺。**前端切轨必须重取**，不能只换视频源。墙钟那几个字段与 `track` 无关（恒取双轨并集）。
+**`media_*` 随 `track` 变**：两轨各自独立切段，Σ EXTINF 不同尺。**前端切轨必须重取**，不能只换视频源。墙钟那几个字段与 `track` 无关（恒取 raw 录像范围）。
 
 ### 响应 `200`
 
@@ -120,21 +121,13 @@ http://<host>:8000/media/segment/<token>
   "task_id": 123,
   "step_id": 10,
   "run_id": 1751799990000,    // 实际读的 run；仅缺省 run_id 且该 step 无可见 run 时为 null
-  "start_ms": 1751800000000,     // 该 run 最早段起点，epoch 毫秒；无段时为 0
-  "end_ms": 1751800060000,       // 最后一段起点 + 其 EXTINF 时长，epoch 毫秒；无段时为 0
-  "duration_ms": 60000,          // end_ms - start_ms（含断流空洞）；无段时为 0
+  "start_ms": 1751800000000,     // 该 run raw 最早段起点，epoch 毫秒；缺 raw 时为 0
+  "end_ms": 1751800060000,       // raw 最晚段尾，epoch 毫秒；缺 raw 时为 0
+  "duration_ms": 60000,          // raw 的 end_ms - start_ms（含断流空洞）；缺 raw 时为 0
   "track": "raw",                // 媒体坐标按哪条轨算（回显入参）
   "media_duration_ms": 40000,    // 该轨 Σ EXTINF，= <video>.duration；无段时为 0
   "gap_total_ms": 0,             // 该轨累计断流时长（逐段精确判据，不是两数相减）
   "has_gap": false,              // gap_total_ms > 0
-  "gaps": [                      // 每一处断流；无断流为 []
-    {
-      "media_ms": 20000,         // 断点在该轨媒体轴上的位置（宽度为零：前后两段在媒体轴上首尾相接）
-      "wall_from_ms": 1751800020000,  // 空洞起点 = 前段起点 + 其 EXTINF，epoch 毫秒
-      "wall_to_ms": 1751800043000,    // 空洞终点 = 后段起点，epoch 毫秒
-      "gap_ms": 23000                 // wall_to_ms − wall_from_ms
-    }
-  ],
   "events": [
     {
       "ts_ms": 1751800015000,    // 告警时间，epoch 毫秒（已归一化）
@@ -154,18 +147,17 @@ http://<host>:8000/media/segment/<token>
 | 字段 | 类型 | 说明（含 null / 空条件） |
 |------|------|------------------------|
 | `run_id` | int \| null | 实际读的 run（见 [README › run 定位](README.md#run-定位可选-run_id)）。**仅当缺省 `run_id` 且该 step 没有可见 run 时为 `null`**：此时其余字段保持旧的全 0 形态，`events` 不按 run 过滤 |
-| `start_ms` / `end_ms` / `duration_ms` | int | epoch **毫秒**。该 run 磁盘上无段时**三者均为 `0`**。取 raw / processed **双轨并集**的最早起点、最晚终点 |
-| `end_ms` | int | = `max(段起点 + 该段 EXTINF)`，**不是** `max(段起点)`——已含最后一段自身时长，与 `<video>.duration` 对齐 |
+| `start_ms` / `end_ms` / `duration_ms` | int | raw 录像墙钟范围；start/end 为 epoch **毫秒**，duration 为两者差（毫秒）。只取 raw 的最早起点和最晚段尾，不随 `track` 变化。缺 raw 时**三者均为 `0`**，即使 processed 有段也不回退 |
+| `end_ms` | int | = `max(raw 段起点 + 该段 duration_ms)`，包含段自身时长；这是墙钟终点，不是播放器媒体时长 |
 | `events` | array | 该 step 中落在**该 run 存续期** `[run_id 时刻, 同 step 下一个 run 的 run_id 时刻)` 内的告警（`run_id` 即 epoch 毫秒，直接与 `ts_ms` 比较；最新 run 无上界），按 `ts_ms` 升序。**无告警或 DB 不可用时为 `[]`**。DB 告警没有 run 维度，故按时间切；结算告警时间戳是停止时刻（晚于最后一段、早于下一个 run 分配），仍落在本区间，`media_offset_ms` 吸附到进度条末端 |
 | `media_duration_ms` | int | 该 `track` 的 Σ EXTINF，**与 `<video>.duration` 同源**。无段时 `0` |
-| `gap_total_ms` / `has_gap` | int / bool | 该轨累计断流时长：所有满足 `下一段起点 − (本段起点 + EXTINF) > 0.5s` 的空隙之和。无段时 `0` / `false` |
-| `gaps` | array | 该轨每一处断流，按时序；判据同 `gap_total_ms`（Σ `gaps[].gap_ms` = `gap_total_ms`），与 [`/lab/submit`](lab.md#post-labsubmit) 报 `range_gap` 同源——跨过 `media_ms` 的送标区间会失败。**前端不要自己用阈值重算断流** |
+| `gap_total_ms` / `has_gap` | int / bool | 该轨累计断流时长：所有满足 `下一段起点 − (本段起点 + EXTINF) > 0.5s` 的空隙之和。无段时 `0` / `false`。逐缺口不返回；区间导出会在域内按同一判据拒绝跨断流区间 |
 | `events[].ts_ms` | int | epoch **毫秒**（`detected_at` 为 null 的告警被跳过，不进 events） |
 | `events[].media_offset_ms` | int | 该告警在**媒体轴**上的位置（ms），随 `track` 变。落进断流空洞的墙钟吸附到下一段段首——那段时间在媒体轴上宽度为零，没有对应刻度 |
 | `events[].type` | string | 目前恒 `"alarm"` |
 | `events[].alarm_type` / `severity` / `step_id` / `step_name` / `message` | 各类 \| null | 对应 DB 列可空时为 null |
 
-**时长细节**：`end_ms` 取「最后一段起点 + EXTINF」而非最后一段起点，故进度条右端与 `<video>.duration` 一致。在途段（playlist 无 EXTINF）在双轨里都被跳过，与 playlist 过滤策略一致。
+**时长细节**：raw 范围包含段自身时长及段间空洞；`media_duration_ms` 则是所选轨已发布段的时长之和。范围与播放坐标分别计算，只读取已登记的段索引。告警仍按 run 存续期筛选，不按 raw 范围裁掉事件。
 
 ### 降级（重点）
 
@@ -180,14 +172,14 @@ http://<host>:8000/media/segment/<token>
 | `422` | 缺 `step_id` | `{"detail":[...]}`（FastAPI 校验格式） |
 | `404` | 显式 `run_id` 的目录不存在（写错 / 已被 TTL 回收） | `{"error":"Resource not found","detail":"...","resource_type":"Run","resource_id":"task=..,step=..,run=.."}` |
 
-> 本端点**尽力而为、不因 DB 抛异常**：DB 故障走降级（200 空 events），不会 503。除上表两种外无其它错误码；缺省 `run_id` 时 step 无段 / 无可见 run 也是 200 全 0，不 404。
+> 本端点**尽力而为、不因 DB 抛异常**：DB 故障走降级（200 空 events），不会 503。除上表两种外无其它错误码；缺省 `run_id` 时无可见 run 返回 200、两组时间量均为 0；可见 run 缺 raw 时只将 raw 范围置 0，不因此返回 404。
 
 ### 前端坑点
 
-- **段 `duration_ms` 与 playlist 的可播时长可能有差**：timeline 取双轨并集，playlist 是单轨；两轨段边界不一定对齐，别拿 timeline 的 `duration_ms` 当某单轨的播放长度。
+- **`duration_ms` 表达 raw 录像跨度**，包含断流空洞；playlist 是所选轨的可播媒体。进度条长度使用 `media_duration_ms`，切换到 processed 也不会改变 raw 范围。
 - **`events` 空要交叉判断**：见上「降级」——空 `events` 不代表无告警，可能是 DB 挂了。
-- **无段时全 0**：目录建了但没写成段（起流即失败）→ `start_ms`/`end_ms`/`duration_ms`/`media_duration_ms` 都是 0，前端需兜底避免除零 / 空进度条。
-- **不要用 `duration_ms − media_duration_ms` 推断断流总量**，那会误报：前者是**双轨并集**的墙钟跨度、后者是**单轨** Σ EXTINF，两者不同尺，差值里混着「两轨起止不对齐」这一项——推理起步晚于取流时 processed 首段必然晚于 raw 首段，于是零断流的 step 也算得出假空洞。要这个数就读 `gap_total_ms`。
+- **缺 raw 时范围为 0**：`start_ms` / `end_ms` / `duration_ms` 为 0；若请求的 processed 有段，其 `media_duration_ms`、事件偏移和断流统计仍正常计算。反之，仅有 raw 而请求 processed 时，raw 范围保留，媒体时长为 0。两轨均无段时两组时间量都为 0。
+- **不要用 `duration_ms − media_duration_ms` 推断断流总量**，那会误报：前者是 **raw** 的墙钟跨度、后者是**所选轨** Σ EXTINF，两者不同尺，差值里混着「两轨起止不对齐」这一项——推理起步晚于取流时 processed 首段必然晚于 raw 首段，于是零断流的 step 也算得出假空洞。要这个数就读 `gap_total_ms`。
 - **空洞在进度条上画不出来**（媒体轴是压紧的，宽度为零），`gap_total_ms` 只够做一句文字提示。要画成不可选中的禁区需要逐段 `#EXT-X-PROGRAM-DATE-TIME`，本期未做。
 - **切轨要重取 timeline**：`media_duration_ms` 与 `media_offset_ms` 按轨算，不重取就会拿 raw 的坐标去画 processed 的进度条。
 - **带与 playlist 相同的 `run_id`**：见上方 playlist 的前端坑点。`events` 只含本 run 存续期内的告警，这是行为修正——此前返回该 step 所有 run 的告警，区间外的会堆在进度条两端。
@@ -204,6 +196,6 @@ http://<host>:8000/media/segment/<token>
 | playlist 拉到了但所有段请求失败 | 段 URL 是绝对地址，反代未透传 `X-Forwarded-*`，播放器在请求内网地址 |
 | 回放拖到后半段才挂（段突然 403） | 段 token 过期（超 TTL）或服务重启换 secret，需重拉 playlist 换新 token |
 | `/timeline` 的 `events` 一直为空 | ①该 step 确实没告警；②DB 不可用已降级（时长仍在，事件为空）。二者从本端点响应无法区分，用 `/task/{id}/alarms`（DB 挂会 503）交叉判断 |
-| `/timeline` 的 `start_ms`/`end_ms`/`duration_ms` 全 0 | 所解析的 run 磁盘上无段（起流即失败 / 同 step 刚重启、新 run 首段未出），或该 step 没有可见 run（此时 `run_id: null`） |
+| `/timeline` 的 `start_ms`/`end_ms`/`duration_ms` 全 0 | 所解析的 run 没有 raw 段（processed 有段也不会补 raw 范围），或该 step 没有可见 run（此时 `run_id: null`） |
 
 > 消费本组接口的参考实现：控制台 [api/playlist.js](../../app/static/console/api/playlist.js)（PROGRAM-DATE-TIME 逐段换算）、[components/dual-player.js](../../app/static/console/components/dual-player.js)（hls.js 双轨对时 + token 过期重拉 playlist）。

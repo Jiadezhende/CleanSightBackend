@@ -59,13 +59,13 @@ class _SegmentJob(NamedTuple):
     """一个待落盘的段。**打包形状，不是对外契约**——外面交 `sess` + 帧，拿不到也用不着它。"""
 
     run: RunIdentity
-    track: str
+    track: hls.Track
     frames: List[Frame]
 
     @property
     def label(self) -> str:
         r = self.run
-        return f"seg:{r.task_id}/{r.step_id}/{r.run_id}/{self.track}@{hls.ts_to_ms(self.frames[0].timestamp)}"
+        return f"seg:{r.task_id}/{r.step_id}/{r.run_id}/{self.track.value}@ts_s={self.frames[0].timestamp!r}"
 
 
 class _DetectionJob(NamedTuple):
@@ -166,7 +166,7 @@ class RecordingService:
 
     # ── 对外 ────────────────────────────────────────────────────────────────────
 
-    def submit_segment(self, sess, track: str, frames: Sequence[Frame]) -> bool:
+    def submit_segment(self, sess, track: hls.Track, frames: Sequence[Frame]) -> bool:
         """把一段帧打包成落盘任务交给队列。
 
         Args:
@@ -272,8 +272,8 @@ class RecordingService:
         with self._collect_lock:
             seg_len = _segment_len()
             for track, frames in (
-                ("raw", sess.channel(RAW).drain(until_ts)),
-                ("processed", sess.channel(PROCESSED).drain(until_ts)),
+                (hls.Track.RAW, sess.channel(RAW).drain(until_ts)),
+                (hls.Track.PROCESSED, sess.channel(PROCESSED).drain(until_ts)),
             ):
                 for i in range(0, len(frames), seg_len):
                     self.submit_segment(sess, track, frames[i : i + seg_len])
@@ -298,9 +298,9 @@ class RecordingService:
         with self._collect_lock:
             seg_len = _segment_len()
             while (seg := sess.channel(RAW).take(seg_len)) is not None:
-                self.submit_segment(sess, "raw", seg)
+                self.submit_segment(sess, hls.Track.RAW, seg)
             while (seg := sess.channel(PROCESSED).take(seg_len)) is not None:
-                self.submit_segment(sess, "processed", seg)
+                self.submit_segment(sess, hls.Track.PROCESSED, seg)
 
             self.submit_detections(sess, sess.channel(DETECTIONS).drain())
 

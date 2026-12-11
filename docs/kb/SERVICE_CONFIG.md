@@ -19,7 +19,7 @@
 
 - Settings 的 `raw_fps` 控制解码输出，`inference_decimation` 控制抽帧，有效检测率由两者相除。缓冲和 HLS 切段以秒配置，raw／processed 缓冲及切段按解码帧率换算，待推理缓冲按检测帧率换算。[会话缓冲配置](../../app/services/session/config.py) · [会话通道](../../app/services/session/topics.py)
 - `model_input_fps` 等入模参数随训练物料确定。在线降采样的目标帧率须与训练一致且不超过检测率。改抽帧倍率时一起核对模型输入要求和按帧计的业务阈值。[在线模型基类](../../app/services/inference/online/temporal/operator.py) · [检测标准](BUSINESS_DETECTION_STANDARDS.md)
-- HLS 编码帧率与模型重采样以真实帧时间戳为依据，断流缺口也影响媒体时间与墙钟时间的映射。[编码实现](../../app/storage/hls/_encode.py) · [重采样](../../app/services/inference/resample.py) · [HLS 时间轴](DESIGN_HLS_TIMELINE.md)
+- HLS 编码帧率与模型重采样以真实帧时间戳为依据，断流缺口也影响媒体时间与墙钟时间的映射。[编码实现](../../app/storage/hls/_fmp4.py) · [重采样](../../app/services/inference/resample.py) · [HLS 时间轴](DESIGN_HLS_TIMELINE.md)
 
 ## 容量与超时需要联动
 

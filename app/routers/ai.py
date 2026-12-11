@@ -7,6 +7,7 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
+from app.storage import hls
 from app.types.temporal import TemporalSegment
 from app.services.session.instance import session_service
 from app.services.session.topics import RENDERED
@@ -205,7 +206,7 @@ class TemporalRequest(BaseModel):
     step_id: int
     run_id: Optional[int] = None  # 锁定哪个 run；缺省 = 该 step 最新可见 run
     type: Literal["segment"]  # temporal.jsonl 的行判别值；"event" 有生产者时再开
-    track: Literal["raw", "processed"] = "raw"
+    track: hls.Track = hls.Track.RAW
 
 
 class TemporalSegmentItem(BaseModel):
@@ -221,7 +222,7 @@ class TemporalResponse(BaseModel):
     step_id: int
     run_id: int
     type: str
-    track: str
+    track: hls.Track
     media_duration_ms: int
     items: List[TemporalSegmentItem]
 

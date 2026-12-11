@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app.storage.hls import Track
 from app.db import tasks as db_tasks
 from app.main import app
 from factories import make_session, make_run, seed_hls_segments
@@ -46,7 +47,7 @@ def _install_registry(monkeypatch, cqs):
     )
 
 
-def _write_segments(task_id, step_id, *, tracks=("raw",), ts_ms=1_000, run_id=None):
+def _write_segments(task_id, step_id, *, tracks=(Track.RAW,), ts_ms=1_000, run_id=None):
     """每条 track 在该 step 的 run（`make_run`，给了 `run_id` 就按它建）的 `hls/` 下造一段并登记
     进清单。返回 hls 域目录。"""
     make_run(task_id, step_id, run_id=run_id)
@@ -118,7 +119,7 @@ class TestHistoryList:
 
         前端照 playlist 的默认 track=processed 打过去会 404，只能按这里给的挑。
         """
-        _write_segments(101, 1, tracks=("raw",))
+        _write_segments(101, 1, tracks=(Track.RAW,))
         _install_registry(monkeypatch, [])
         _install_db(monkeypatch, [])
 
@@ -129,7 +130,7 @@ class TestHistoryList:
             {
                 "step_id": 1,
                 "run_id": runs.query(101, 1).run_id,
-                "tracks": ["raw"],
+                "tracks": [Track.RAW],
                 "start_ms": 1000,
                 "last_segment_ms": 1000,
             }
@@ -137,25 +138,54 @@ class TestHistoryList:
 
     @pytest.mark.asyncio
     async def test_dual_track_step_reports_both(self, monkeypatch, tmp_storage):
-        _write_segments(101, 1, tracks=("raw", "processed"))
+        _write_segments(101, 1, tracks=(Track.RAW, Track.PROCESSED))
         _install_registry(monkeypatch, [])
         _install_db(monkeypatch, [])
 
         payload = (await _get("/task/history")).json()
 
-        assert payload["tasks"][0]["steps"][0]["tracks"] == ["raw", "processed"]
+        assert payload["tasks"][0]["steps"][0]["tracks"] == [Track.RAW, Track.PROCESSED]
 
     @pytest.mark.asyncio
-    async def test_step_span_takes_union_of_both_tracks(self, monkeypatch, tmp_storage):
-        """step 时间跨度取双轨并集：两轨段边界不对齐时，起点、终点可以各来自不同轨。"""
-        seed_hls_segments(101, 1, [1_000, 5_000], track="raw")        # 起点在 raw
-        seed_hls_segments(101, 1, [3_000, 9_000], track="processed")  # 终点在 processed
+    async def test_step_range_and_latest_use_raw_only(self, monkeypatch, tmp_storage):
+        """processed 向两侧延伸不改变范围；raw 索引逆序也按实际最早/最晚段汇总。"""
+        seed_hls_segments(101, 1, [5_000, 1_000], track=Track.RAW)
+        seed_hls_segments(101, 1, [0, 9_000], track=Track.PROCESSED)
         _install_registry(monkeypatch, [])
         _install_db(monkeypatch, [])
 
-        step = (await _get("/task/history")).json()["tasks"][0]["steps"][0]
+        task = (await _get("/task/history")).json()["tasks"][0]
+        step = task["steps"][0]
 
-        assert (step["start_ms"], step["last_segment_ms"]) == (1000, 9000)
+        assert (step["start_ms"], step["last_segment_ms"]) == (1000, 5000)
+        assert step["tracks"] == ["raw", "processed"]
+        assert task["latest_ms"] == 5000
+
+    @pytest.mark.asyncio
+    async def test_processed_only_steps_are_excluded(self, monkeypatch, tmp_storage):
+        _write_segments(101, 1, tracks=(Track.PROCESSED,))
+        _write_segments(202, 1, tracks=(Track.RAW,))
+        _write_segments(202, 2, tracks=(Track.PROCESSED,))
+        _install_registry(monkeypatch, [])
+        _install_db(monkeypatch, [])
+
+        payload = (await _get("/task/history")).json()
+
+        assert [task["task_id"] for task in payload["tasks"]] == [202]
+        assert [step["step_id"] for step in payload["tasks"][0]["steps"]] == [1]
+
+    @pytest.mark.asyncio
+    async def test_latest_processed_only_run_does_not_fall_back_to_older_raw(
+        self, monkeypatch, tmp_storage
+    ):
+        _write_segments(101, 1, run_id=1000)
+        (tmp_storage / "101" / "1" / "2000").mkdir()
+        _write_segments(101, 1, tracks=(Track.PROCESSED,))
+        _install_registry(monkeypatch, [])
+        _install_db(monkeypatch, [])
+
+        assert runs.query(101, 1).run_id == 2000
+        assert (await _get("/task/history")).json() == {"tasks": []}
 
     @pytest.mark.asyncio
     async def test_running_task_is_excluded(self, monkeypatch, tmp_storage):

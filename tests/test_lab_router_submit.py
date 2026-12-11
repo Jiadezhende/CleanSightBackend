@@ -4,12 +4,14 @@
 `lab_service.submit_clips` / `export_step` / `ping_label_studio` 换成替身，不跑 ffmpeg、不连 LS。
 """
 
+
 from pathlib import Path
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
+from app.storage.hls import Track
 from app.main import app
 from app.services.lab import runtime_config
 from app.services.lab import service as lab_service
@@ -84,7 +86,7 @@ async def test_submit_clips_checked_before_segments(client, monkeypatch, tmp_sto
 @pytest.mark.asyncio
 async def test_submit_without_raw_segments_is_404(client, monkeypatch, tmp_storage):
     _configure_ls(monkeypatch, default_pid=7)
-    seed_hls_segments(1, 2, [_TS0_US], track="processed")   # 有 run、raw 轨无段
+    seed_hls_segments(1, 2, [_TS0_US], track=Track.PROCESSED)   # 有 run、raw 轨无段
     r = await client.post("/lab/submit", json=_body(project_id=None))
     assert r.status_code == 404
     d = r.json()
@@ -160,7 +162,7 @@ async def test_download_without_run_is_404_without_exporting(client, monkeypatch
         raise AssertionError("no run → must not export")
 
     monkeypatch.setattr(lab_service, "export_step", _boom)
-    r = await client.get("/lab/download", params={"task_id": 1, "step_id": 2, "track": "raw"})
+    r = await client.get("/lab/download", params={"task_id": 1, "step_id": 2, "track": Track.RAW.value})
     assert r.status_code == 404
     d = r.json()
     assert d["detail"] == "No raw segments for task_id=1, step_id=2"

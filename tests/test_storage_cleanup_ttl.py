@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from app.storage.hls import Track
 from app.daemons.cleanup.worker import CleanupWorker
 from app.storage.utils import fs as _fs
 
@@ -34,7 +35,7 @@ def _make_run_step(root: Path, task_id: int, step_id: int, run_id: int = 1700) -
     hls_dir = root / str(task_id) / str(step_id) / str(run_id) / "hls"
     hls_dir.mkdir(parents=True)
     (hls_dir / "raw_segment_1700000000.mp4").write_bytes(b"fake")
-    (hls_dir / "raw_playlist.m3u8").write_text("#EXTM3U\n", encoding="utf-8")
+    (hls_dir / "raw_segments.jsonl").write_text("", encoding="utf-8")
     return hls_dir.parent.parent
 
 
@@ -94,23 +95,23 @@ def test_allocating_a_new_run_renews_the_step(tmp_storage):
 # --- 4. 非 task 目录不进扫描范围，也不被当成空 task 目录删 ---
 
 def test_non_numeric_dirs_are_not_touched(tmp_path):
-    exports = tmp_path / ".lab_exports" / "clip_1"
+    exports = tmp_path / ".exports" / "clip_1"
     exports.mkdir(parents=True)
     (exports / "clip.mp4").write_bytes(b"fake")
     _age(exports, _RETENTION_DAYS + 10)
-    _age(tmp_path / ".lab_exports", _RETENTION_DAYS + 10)
+    _age(tmp_path / ".exports", _RETENTION_DAYS + 10)
 
     assert _worker(tmp_path)._scan_and_clean() == 0
     assert exports.exists()
 
 
 def test_empty_non_numeric_dirs_are_not_rmdired(tmp_path):
-    (tmp_path / ".lab_exports").mkdir()
+    (tmp_path / ".exports").mkdir()
     (tmp_path / "3").mkdir()
 
     _worker(tmp_path)._scan_and_clean()
 
-    assert (tmp_path / ".lab_exports").is_dir()
+    assert (tmp_path / ".exports").is_dir()
     assert not (tmp_path / "3").exists()
 
 
@@ -135,19 +136,21 @@ def test_failed_rename_keeps_the_step_intact(tmp_path, monkeypatch):
 
     monkeypatch.setattr(_fs.os, "rename", boom)
     assert _worker(tmp_path)._scan_and_clean() == 0
-    assert (step_dir / "1700" / "hls" / "raw_playlist.m3u8").exists()
+    assert (step_dir / "1700" / "hls" / "raw_segments.jsonl").exists()
 
 
 # --- 6. 布局不是本文件自己编的：用 runs + hls 的真实落位再钉一次 ---
 
 def test_real_run_layout_is_covered(tmp_storage):
     """上面手写了 `{step}/{run}/hls/`。万一写侧哪天再下沉一级，手写的用例会继续绿而生产漏盘
-    ——故这里用 `runs.allocate` + `hls.segment_path` 取真实落位再验一遍。"""
+    ——故这里用 `runs.allocate` + `_layout.segment_path` 取真实落位再验一遍。"""
     from app.settings import settings
-    from app.storage import hls, runs
+    from app.storage import runs
+    from app.storage.hls import _layout
 
     run = runs.allocate(11, 6)
-    seg = hls.segment_path(run, hls.SegmentRef(track="raw", ts_ms=1700000000000), create=True)
+    _layout.domain_dir(run).mkdir(exist_ok=True)
+    seg = _layout.segment_path(run, Track.RAW, 1700000000000)
     seg.write_bytes(b"fake")
     step_dir = tmp_storage / "11" / "6"
     assert seg.parent.parent.parent == step_dir

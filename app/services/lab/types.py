@@ -47,7 +47,7 @@ class ClipOutcome:
 
 @dataclass(frozen=True)
 class SubmitOutcome:
-    """一次提交的结果。`job_dir` 仅在「有失败且要求保留产物」时非 None（此时目录仍在盘上）。"""
+    """一次提交的结果。`job_dir` 仅在「有失败且要求排查路径」时非 None；所有任务文件均受 TTL 约束。"""
 
     job_dir: Optional[Path]
     clips: List[ClipOutcome]

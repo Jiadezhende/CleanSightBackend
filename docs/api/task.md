@@ -12,7 +12,7 @@
 **大屏清单**（跨任务）：
 
 - `GET /task/live` —— 在线任务清单，纯内存快照。
-- `GET /task/history` —— 最近 10 个可回放的历史任务，来源是磁盘上的段。
+- `GET /task/history` —— 最近 10 个可回放的历史任务，来源是磁盘上的 raw 段。
 
 两张清单**只出参数、不出播放 URL**——前端拿参数自己拼 `/ai/video`、`/traceback/*` 的地址。
 
@@ -217,7 +217,7 @@
 
 **用途**：大屏取**历史任务清单**——最近 **10** 个**已完成且能回放**的任务，按最近一次开跑倒序（见下方「排序」）。返回的字段即历史画面入参，同样**只出参数、不出播放 URL**。
 
-**「已完成」判定**：磁盘上有段（能播）**且** 不在活跃注册表里（跑完了）。刻意**不看** `clean_task.status`——该字段由平台业务侧写入，取值集合后端无从校验；拿它过滤等于把清单挂在未知字面量上，写错就静默变空。
+**「已完成」判定**：最新可见 run 磁盘上有 raw 段**且** 不在活跃注册表里（跑完了）。刻意**不看** `clean_task.status`——该字段由平台业务侧写入，取值集合后端无从校验；拿它过滤等于把清单挂在未知字面量上，写错就静默变空。
 
 **路径参数**：无。
 **查询参数**：无。
@@ -246,12 +246,12 @@
 | `tasks[].task_id` | int | 任务运行键 |
 | `tasks[].source_ip` | string \| null | 点位标识，由 DB `clean_task` 补；**DB 不可用或表里无此任务 → null**（清单本身照常返回，不 503） |
 | `tasks[].latest_ms` | int | `max(steps[].last_segment_ms)`，epoch **毫秒**；「这是什么时候的任务」的展示值 |
-| `tasks[].steps` | array | 该任务已落盘的 step，按 `step_id` 升序。每个 step **只描述其最新可见 run**；该 run 两轨都无段的 step 不进清单 |
+| `tasks[].steps` | array | 该任务已落盘的 step，按 `step_id` 升序。每个 step **只描述其最新可见 run**；该 run 没有 raw 段的 step 不进清单（即使 processed 有段）；不回退到更早的 raw run |
 | `tasks[].steps[].step_id` | int | 回放入参：`playlist.m3u8?step_id=` |
 | `tasks[].steps[].run_id` | int | 本条摘要描述的那个 run（该 step 最新可见 run）；回放入参：`playlist.m3u8?run_id=`、`timeline?run_id=` |
-| `tasks[].steps[].tracks` | array | 该 step **实际落盘**的轨道，按 `["raw", "processed"]` 顺序；至少一个 |
-| `tasks[].steps[].start_ms` | int | 该 step 最早的段开始时间，epoch **毫秒**，双轨并集 |
-| `tasks[].steps[].last_segment_ms` | int | 该 step 最晚的**段开始**时间，epoch **毫秒**，双轨并集；**不是结束时刻** |
+| `tasks[].steps[].tracks` | array | 该 step **实际落盘**的轨道，按 `["raw", "processed"]` 顺序；必含 raw，processed 有段才列出 |
+| `tasks[].steps[].start_ms` | int | 该 run raw 轨最早的段开始时间，epoch **毫秒** |
+| `tasks[].steps[].last_segment_ms` | int | 该 run raw 轨最晚的**段开始**时间，epoch **毫秒**；**不是结束时刻** |
 
 **排序**：按 `max(steps[].run_id)` 降序（同值再按 `task_id` 降序），即清单里列出的 run 中最晚开跑的那个；同一 step 下没被列出的其他代（更早的、或更新但没段的）不参与。**不是**按 `latest_ms`：开跑早、跑得久的任务可能排在开跑晚、先结束的任务后面。
 
@@ -274,8 +274,8 @@ GET /traceback/task/{task_id}/timeline?step_id={step_id}&run_id={run_id}
 ### 前端坑点
 
 - **`track` 必须从 `steps[].tracks` 里挑**。playlist 的 `track` 默认 `processed`，而只落了 raw 的 step 照默认打过去就是 **404**。
-- **`start_ms` / `last_segment_ms` 是双轨并集**，与 timeline 的 `start_ms`/`end_ms` 同口径——两轨段边界不一定对齐，某一轨的实际范围可能比这里窄（实测有过 20+ 秒的差）。它表达的是「这个 step 有画面的时间跨度」，别拿它跟单轨播放进度做逐帧对齐。
-- **`last_segment_ms` 是最后一段的起点**，比 step 真正结束早一个段长（`last_segment_ms + 该段 EXTINF = timeline 的 end_ms`）。要精确时长用 timeline 的 `duration_ms`。
+- **时间范围以 raw 为准**：`start_ms` / `last_segment_ms` 只取 raw，任务的 `latest_ms` 也随之取 raw。processed 的起止时间不扩张范围；`tracks` 独立反映有段的轨道。播放进度仍使用所选轨的媒体坐标。
+- **`last_segment_ms` 是 raw 最晚段的起点**，不是录像结束时刻。raw 录像范围由 timeline 的 `start_ms` / `end_ms` / `duration_ms` 表达；播放时长使用所选轨的 `media_duration_ms`。
 - **没有 `total`、没有分页**：固定最多 10 条。要带过滤/分页的完整任务列表用 [`GET /lab/tasks`](lab.md)（送标页口径，只枚举 raw 轨）。
 - **回放要带 `steps[].run_id`**：不带时 playlist / timeline 各自解析「最新可见 run」，与本清单描述的 run 可能不是同一个（详见 [traceback › 前端坑点](traceback.md#前端坑点)）。
 - **清单边缘可能短暂不一致**：粗筛与深扫之间任务可能刚起/刚停，清单可能短暂含一个刚起的 run 或漏一个刚停的——下一轮轮询自愈，别据此报错。

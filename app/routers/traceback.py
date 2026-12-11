@@ -6,13 +6,15 @@
 数据底座：
 - (task_id, step_id, 可选 run_id) → 入口处 `resolve_run` 解析一次 run，整个请求只读这个 run
   的 `{root}/{task_id}/{step_id}/{run_id}/hls/`（`app.storage.hls` 域）；缺省 run_id = 最新可见 run
-- 段枚举与 EXTINF：`hls.list_segments`（一次读清单同时给出段与逐段真时长）
-- 清单骨架：`app.services.utils.vod_playlist.render_vod`（URI 与时长来源归本层）
+- 轨道快照：`hls.query_track`（一次读清单同时给出已发布段与同源汇总）
+- 回放清单：`hls.build_playlist`（URI 由本层编码，段与 EXTINF 归域）
+- 媒体换算：`hls.build_timeline`（墙钟↔媒体），断流累计在 `TrackMeta.gap_total_ms`
 - 媒体访问：HMAC token 化的 /media/* 路由（media_token + media router）
 
 设计要点：
 - 不再依赖 clean_task.source_ip —— 该字段会被业务侧覆写，无法作为可靠输入
 - playlist/timeline 接口必填 step_id query 参数，仅返回该 step 的数据
+- 逐缺口不对外：timeline 只给累计断流，区间导出在域内自行检查断流
 """
 
 import logging
@@ -23,8 +25,6 @@ from fastapi.responses import PlainTextResponse
 
 from app.db import alarms as db_alarms
 from app.types.run import RunIdentity
-from app.services.utils.media_timeline import gaps, total_gap_ms
-from app.services.utils.vod_playlist import VodEntry, render_vod
 from app.storage import hls, runs
 from app.types.exceptions import DatabaseError, NotFoundError
 
@@ -40,81 +40,66 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
-def _no_segments(task_id: int, step_id: int, track: str) -> NotFoundError:
+def _no_segments(task_id: int, step_id: int, track: hls.Track) -> NotFoundError:
     return NotFoundError(
-        f"No {track} segments for task {task_id} step {step_id} "
+        f"No {track.value} segments for task {task_id} step {step_id} "
         f"(wrong track, or the first segment is still transcoding)",
         resource_type="Segments",
-        resource_id=f"task={task_id},step={step_id},track={track}",
+        resource_id=f"task={task_id},step={step_id},track={track.value}",
     )
 
 
-def _build_vod_playlist(request: Request, run: RunIdentity, track: str) -> str:
-    """构造 VOD m3u8 文本体（供 `get_task_playlist` 使用）。
-
-    分工：**段与逐段 EXTINF 是事实**，由 `hls.list_segments` 出；**m3u8 骨架**
-    由 `vod_playlist.render_vod` 出；本函数只负责把段与 init 换成 token 化 URI——URI 长什么样
-    是协议层的事，数据层与骨架函数都对 `MediaToken` 零认知。
-
-    - 清单里一个段都没有（挑错 track / step 不存在 / 首段仍在编码）→ 抛 404，文案不分档
-    - 有段但 init.mp4 缺失 → 抛 503（fMP4 无 init 段无法播放）
-
-    **两档的先后不能反**：段检查必须在前。反过来的话，一个根本不存在的 task/step 会先撞上
-    "缺 init" 而得到 503——那是"服务端暂时不可用、请重试"的语义，对一个不存在的资源是误导。
-    """
-    # VOD 时长唯一真值源 = 写入侧 playlist 的 EXTINF；`list_segments` 只读回、不重新推导、
-    # 无第二兜底。未登记的段（在途 / append 失败）天然不在其中——喂进去会让回放出现与 fmp4
-    # tfdt 累计对不上的"估算"行，导致 hls.js MSE 缓冲洞。
-    task_id, step_id = run.task_id, run.step_id
-    segments = hls.list_segments(run, track)
-    if not segments:
-        # 用 `NotFoundError` 而不是裸 `HTTPException`：前者走全局处理器，产出带
-        # `resource_type` / `resource_id` 的结构化 body。收口前这里有两档 404，其中
-        # 「盘上一个段都没有」那档就是这个形态；塌成一档时若改用裸 HTTPException，
-        # **响应体形态会静默从结构化变成只有 detail**，客户端按字段分支的就断了。
-        raise _no_segments(task_id, step_id, track)
-
-    if not hls.query_has_init(run, track):
-        # 正常落盘的 run 必有 init（首段编码时产出）。缺 init 只剩首段正在编码
-        # 途中（窗口极短），故 503 而非 404，让调用方按「此 run 暂不可回放」处理。
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "error": "HLS init segment missing",
-                "detail": (
-                    f"{track}_init.mp4 not found for task {task_id} step {step_id}. "
-                    "The first segment is still transcoding; it cannot be played back yet."
-                ),
-            },
-        )
-
+def _media_uri_encoders(request: Request) -> tuple[hls.InitUriEncoder, hls.SegmentUriEncoder]:
+    """分别签发 init 与段 URL，领域不解释 token 或 HTTP 路由。"""
     base_url = str(request.base_url).rstrip("/")
     signer = MediaToken.default()
 
-    # 清单里所有 token 都锁同一个 run：播放途中换代，段与 init 仍取自签发时解析的这个 run
-    init_token = signer.sign(
-        task_id=task_id, step_id=step_id, filename=hls.init_name(track), kind="init",
-        run_id=run.run_id,
-    )
-    entries = [
-        VodEntry(
-            uri=(
-                f"{base_url}/media/segment/"
-                + signer.sign(
-                    task_id=task_id,
-                    step_id=step_id,
-                    filename=hls.segment_name(s.ref),
-                    kind="segment",
-                    run_id=run.run_id,
-                )
-            ),
-            duration_s=s.duration_s,
-            # 段墙钟起点 → PROGRAM-DATE-TIME：前端据此把 raw / processed 对到同一墙钟
-            wall_ms=s.ref.ts_ms,
+    def encode_init(run: RunIdentity, track: hls.Track) -> str:
+        token = signer.sign(run.task_id, run.step_id, "init", track=track.value, run_id=run.run_id)
+        return f"{base_url}/media/init/{token}"
+
+    def encode_segment(run: RunIdentity, track: hls.Track, start_ms: int) -> str:
+        token = signer.sign(
+            run.task_id, run.step_id, "segment", track=track.value,
+            ts_ms=start_ms, run_id=run.run_id,
         )
-        for s in segments
-    ]
-    return render_vod(entries, map_uri=f"{base_url}/media/init/{init_token}")
+        return f"{base_url}/media/segment/{token}"
+
+    return encode_init, encode_segment
+
+
+def _build_vod_playlist(request: Request, run: RunIdentity, track: hls.Track) -> str:
+    """构造 VOD m3u8 文本体（供 `get_task_playlist` 使用）。
+
+    分工：**段、EXTINF 与 m3u8 骨架**都由 `hls.build_playlist` 出；本函数只提供 URI 编码器
+    并把领域失败翻译成 HTTP：
+    - 清单里一个段都没有（挑错 track / step 不存在 / 首段仍在编码）→ 404
+    - 有段但 init.mp4 缺失 → `InitMissing` → 503
+    - 清单损坏 / 读取失败 → 500
+
+    **段检查在 init 检查之前**：不存在的资源不能先撞上"缺 init"而得到 503（"请重试"语义）。
+    """
+    try:
+        init_encoder, segment_encoder = _media_uri_encoders(request)
+        return hls.build_playlist(
+            run, track, init_uri_encoder=init_encoder, segment_uri_encoder=segment_encoder,
+        )
+    except hls.NoSegments as e:
+        raise _no_segments(run.task_id, run.step_id, track) from e
+    except hls.InitMissing as e:
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "HLS init segment missing", "detail": str(e)},
+        ) from e
+    except hls.SegmentIndexCorrupt as e:
+        logger.warning(
+            "[HlsPlaylist] Corrupt playlist | task=%s step=%s track=%s | %s",
+            run.task_id, run.step_id, track, e,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail={"error": "HLS playlist is corrupt"},
+        ) from e
 
 
 # HEAD 与 GET 同注册：原生 HLS 播放栈（Safari/AVPlayer 等）在取 playlist 前会自动
@@ -137,7 +122,7 @@ async def get_task_playlist(
     request: Request,
     task_id: int,
     step_id: int = Query(..., description="洗消步骤 id（必填，仅返回该 step 的回放）"),
-    track: str = Query(default="processed", pattern="^(raw|processed)$"),
+    track: hls.Track = Query(default=hls.Track.PROCESSED),
     run_id: Optional[int] = Query(default=None, description="锁定哪个 run；缺省 = 该 step 最新可见 run"),
 ):
     """单个洗消步骤的完整回放 VOD m3u8（动态生成，带 #EXT-X-ENDLIST）。
@@ -148,10 +133,6 @@ async def get_task_playlist(
     - 保证 VOD 完整性（即使任务未封档）
     - URL 走 token 化 /media/segment/*，不暴露文件系统路径
     """
-    # 这里曾按"盘上有段 vs 清单有条目"分出「挑错 track」和「段全在途，再等等」两档文案。
-    # 段查询收口到清单之后，域里不再有第二个能回答"盘上有什么"的入口（那正是收口的目的），
-    # 两档塌成一档——**别为了保住分档再去 iterdir 一次**，那等于把两个真源又留下来。
-    # 唯一的 404 由 `_build_vod_playlist` 抛，文案同时提示两种可能。
     run = resolve_run(task_id, step_id, run_id)
     if run is None:
         raise _no_segments(task_id, step_id, track)
@@ -172,9 +153,8 @@ async def get_task_playlist(
 async def get_task_timeline(
     task_id: int,
     step_id: int = Query(..., description="洗消步骤 id（必填，仅返回该 step 的事件）"),
-    track: str = Query(
-        default="raw",
-        pattern="^(raw|processed)$",
+    track: hls.Track = Query(
+        default=hls.Track.RAW,
         description="媒体坐标按哪条轨算（两轨各自独立切段，媒体轴不同尺）",
     ),
     run_id: Optional[int] = Query(default=None, description="锁定哪个 run；缺省 = 该 step 最新可见 run"),
@@ -203,27 +183,37 @@ async def get_task_timeline(
     `media_offset_ms` 随 `track` 变：两轨各自独立切段，Σ EXTINF 不同。前端切轨要重取。
 
     `gap_total_ms` 是该轨累计断流时长，**必须由后端按逐段精确判据算**——前端拿
-    `duration_ms − media_duration_ms` 去凑会在零断流时误报：前者是双轨并集墙钟跨度、
+    `duration_ms − media_duration_ms` 去凑会在零断流时误报：前者是 raw 墙钟跨度、
     后者是单轨 Σ EXTINF，两者不同尺，差值里混着"两轨起止不对齐"这一项（推理起步晚于
     取流时 processed 首段必然晚于 raw 首段）。
+
+    **逐缺口不返回**：HTTP 只给累计断流总量，断流内部判据归域。
     """
     run = resolve_run(task_id, step_id, run_id)
+    empty_timeline = hls.build_timeline(
+        hls.TrackMeta(
+            track=track,
+            segments=(),
+            wall_start_ms=None,
+            wall_end_ms=None,
+            media_duration_ms=0,
+            gap_total_ms=0,
+        )
+    )
     lo_ms: Optional[int] = None
     hi_ms: Optional[int] = None
-    span: Optional[hls.HlsSpan] = None
-    if run is None:
-        timeline = hls.MediaTimeline([])
-    else:
-        # 墙钟跨度取双轨并集；段尾含末段自身 EXTINF（不是 max(段起点)）
-        span = hls.query_span(run)
-        timeline = hls.query_timeline(run, track)
+    start_ms, end_ms, duration_ms = 0, 0, 0
+    timeline = empty_timeline
+    gap_total_ms = 0
+    if run is not None:
+        raw = hls.query_track(run, hls.Track.RAW)
+        if raw.segments:
+            start_ms, end_ms = raw.wall_start_ms, raw.wall_end_ms
+            duration_ms = end_ms - start_ms
+        meta = raw if track == hls.Track.RAW else hls.query_track(run, track)
+        timeline = hls.build_timeline(meta)
+        gap_total_ms = meta.gap_total_ms
         lo_ms, hi_ms = runs.query_lifespan_ms(run)
-    if span is None:
-        start_ms, end_ms, duration_ms = 0, 0, 0
-    else:
-        start_ms, end_ms = span.start_ms, span.end_ms
-        duration_ms = max(0, span.end_ms - span.start_ms)
-    gap_total_ms = total_gap_ms(timeline)
 
     # 段时长来自磁盘，告警事件来自 DB。DB 不可用时退化为「无告警标记」的时间轴，
     # 不让整条加载链路 503；DB 恢复后自动重新带回标记（自愈，无需切换任何开关）。
@@ -248,8 +238,8 @@ async def get_task_timeline(
             {
                 "ts_ms": ts_ms,
                 # 告警落在哪一帧 → 播放器的第几毫秒。落进空洞的墙钟吸附到下一段段首
-                # （那段时间在媒体轴上宽度为零，没有"对应刻度"可言）。
-                "media_offset_ms": timeline.media_ms_at(ts_ms),
+                # （那段时间在媒体轴上宽度为零，没有"对应刻度"可言）。空轨不换算，直接 0。
+                "media_offset_ms": timeline.media_ms_at(ts_ms) if timeline else 0,
                 "type": "alarm",
                 "alarm_id": int(a.alarm_id),
                 "alarm_type": a.alarm_type,
@@ -266,8 +256,8 @@ async def get_task_timeline(
         "task_id": task_id,
         "step_id": step_id,
         "run_id": run.run_id if run is not None else None,
-        "track": track,
-        # 墙钟：双轨并集的跨度（含断流空洞）
+        "track": track.value,
+        # 墙钟：raw 的录像跨度（含断流空洞）；缺 raw 时为 0。
         "start_ms": start_ms,
         "end_ms": end_ms,
         "duration_ms": duration_ms,
@@ -275,15 +265,5 @@ async def get_task_timeline(
         "media_duration_ms": timeline.duration_ms,
         "gap_total_ms": gap_total_ms,
         "has_gap": gap_total_ms > 0,
-        # 每一处断流：媒体轴上的断点（宽度为零）+ 墙钟上的空洞两端。判据与送标报 range_gap 同源
-        "gaps": [
-            {
-                "media_ms": nxt.media_start_ms,
-                "wall_from_ms": cur.wall_end_ms,
-                "wall_to_ms": nxt.wall_start_ms,
-                "gap_ms": gap_ms,
-            }
-            for cur, nxt, gap_ms in gaps(timeline)
-        ],
         "events": events,
     }

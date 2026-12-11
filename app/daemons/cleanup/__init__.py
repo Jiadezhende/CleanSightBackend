@@ -1,5 +1,5 @@
 """
-存储 TTL 清理：按时钟扫描存储根，删除过期 step 目录（只依赖 `app.storage`）
+存储 TTL 清理：独立调度过期 step 与导出任务回收（只依赖 `app.storage`）
 
 本 `__init__` 不做 re-export，只有 docstring + lifespan()，消费方走深路径：
 
@@ -15,14 +15,19 @@ __all__ = ["lifespan"]
 
 @asynccontextmanager
 async def lifespan():
-    """cleanup 生命周期：`enable_cleanup` 为假时不起线程。
+    """cleanup 生命周期：录制和导出回收都关闭时不起线程。
 
     单例 import 写在函数体内（规范 §3）。
     """
     from .config import get_cleanup_config
     from .instance import cleanup_worker
 
-    if not get_cleanup_config().enable_cleanup:
+    config = get_cleanup_config()
+    if not config.enable_cleanup and not config.enable_export_cleanup:
+        import logging
+        logging.getLogger(__name__).warning(
+            "[CleanupWorker] Export TTL cleanup disabled; export files will accumulate"
+        )
         yield
         return
 

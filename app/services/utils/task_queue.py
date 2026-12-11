@@ -2,7 +2,7 @@
 
     q = SerialTaskQueue("hls")
     q.start()
-    q.submit(lambda: hls.insert_segment(run, "raw", frames),
+    q.submit(lambda: hls.insert_segment(run, hls.Track.RAW, frames),
              label=f"seg:{run.task_id}/{run.step_id}/raw")
     q.stop()
 

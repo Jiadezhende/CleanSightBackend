@@ -1,7 +1,7 @@
 // 回放工作台 #/run/{task}/{step}/{run|latest}?t=&at=&mode=raw|processed|sbs&ev=&panel=review|offline|label
 // t = raw 媒体刻度 ms；at = 墙钟 ms（只知道「几点发生」时用，进页后按清单换算成 t）。
 // 进入时把 run 落成具体 run_id 写回 URL，之后本页所有请求都带这个 run_id。
-import { adaptGap, adaptTimelineAlarm } from '../api/adapters.js';
+import { adaptTimelineAlarm } from '../api/adapters.js';
 import { stageOf } from '../api/catalog.js';
 import { api } from '../api/endpoints.js';
 import { parsePlaylist } from '../api/playlist.js';
@@ -72,7 +72,7 @@ export const RunPage = {
     </div>
     <div class="rh-meta mono" v-if="meta">
       时长 {{ fmtMedia(meta.durationMs, false) }} · 墙钟 {{ fmtWall(meta.startMs) }}–{{ fmtWall(meta.endMs) }}
-      <span v-if="gaps.length" class="gapinfo"> · 断流 {{ gaps.length }} 处 共 {{ fmtDur(meta.gapTotalMs) }}</span>
+      <span v-if="meta.gapTotalMs" class="gapinfo"> · 断流共 {{ fmtDur(meta.gapTotalMs) }}</span>
     </div>
     <div class="sseg" v-if="meta">
       <button :class="{on: mode==='raw'}" @click="setMode('raw')">raw</button>
@@ -338,7 +338,8 @@ export const RunPage = {
         maps.value = { raw: rawMap, processed: hasProc.value ? procMap : null };
 
         meta.value = { durationMs: tl.media_duration_ms, startMs: tl.start_ms, endMs: tl.end_ms, gapTotalMs: tl.gap_total_ms };
-        gaps.value = tl.gaps.map(adaptGap);
+        // 后端只给累计断流，不再下发逐缺口；控制台保留空的 gaps 让标记/拆分逻辑自然降级。
+        gaps.value = [];
         alarms.value = tl.events.map(adaptTimelineAlarm);
         selEv.value = route.query.ev || null;
 

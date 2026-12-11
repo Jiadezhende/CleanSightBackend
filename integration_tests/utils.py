@@ -457,8 +457,9 @@ def seed_hls_segments(
         step 目录 `{task}/{step}`，调用方在 finally 中 rmtree 清理。
     """
     from factories import seed_hls_segments as seed_track
+    from app.storage.hls import Track
 
-    for track in ("raw", "processed"):
+    for track in (Track.RAW, Track.PROCESSED):
         domain_dir = seed_track(
             task_id, step_id, ts_ms_list, track=track, default_extinf_s=segment_duration
         )

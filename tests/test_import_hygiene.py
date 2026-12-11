@@ -41,11 +41,11 @@ BUDGET = {
     # 由 test_layer_package_modules_are_all_budgeted 强制。
     #
     # 重域用子包（`hls/`）时，它的 `__init__` 是 **facade 不是标记型**：re-export 会连带
-    # 加载 `_encode` 之类的实现模块，所以那些模块的模块级必须保持 stdlib-only（cv2 走函数
+    # 加载 `_fmp4` 之类的实现模块，所以那些模块的模块级必须保持 stdlib-only（cv2 走函数
     # 体内 import），`app.storage.hls` 这条才能维持「重依赖集合为空」。
     #
     # ⚠ **子包成员条目实际量的是整个 facade，不是它自己**：import 任何
-    # `app.storage.hls.X` 都会先跑包 `__init__`，于是 `_layout` / `_m3u8` / `_read` /
+    # `app.storage.hls.X` 都会先跑包 `__init__`，于是 `_layout` / `_segment_index` / `_read` /
     # `types` 这几条的实测值与 `app.storage.hls` 一模一样（~0.10s，且 numpy 已加载）。
     # 后面标着「stdlib only」的注释说的是**源码事实**，不是本门禁的结论 ——
     # 往 `types.py` 里塞一行 `import numpy` 不会让任何一条红（numpy 不在 HEAVY，
@@ -72,28 +72,33 @@ BUDGET = {
     "app.storage.inference._alarm":     (set(), 0.40),   # stdlib + app.types.alarm
     # hls 是子包，facade `__init__` 会连带加载下面每个实现模块 —— 所以 `app.storage.hls`
     # 这条盯的是**整个域**的模块级依赖。写侧编码走 ffmpeg 子进程（`_fmp4.encode`），不用 cv2；
-    # 谁把 cv2 塞回模块级，这条会连同 `app.storage.hls._encode` 一起红。
+    # 谁把 cv2 塞回模块级，这条会连同 `app.storage.hls._fmp4` 一起红。
+    "app.storage.exports": (set(), 0.40),
     "app.storage.hls":          (set(), 0.40),   # 域货币 Frame → app.types（numpy）
-    "app.storage.hls._encode":  (set(), 0.40),   # 同上
     # 解码侧：货币是 Frame + sidecar 的 float64 数组，故吃 app.types + numpy。ffmpeg 是
     # **运行时**依赖（D5），import 时不该出现任何重依赖 —— 尤其不该有 cv2：解码走 ffmpeg
     # 管道，一旦有人图省事换成 cv2.VideoCapture，这条会连同 `app.storage.hls` 一起红。
     "app.storage.hls._decode":  (set(), 0.40),
-    # 下面标着「stdlib only」的三条（`_fmp4` / `_layout` / `_m3u8`）秒数上限
+    # 下面标着「stdlib only」的三条（`_fmp4` / `_layout` / `_segment_index`）秒数上限
     # 照 `app.storage.hls` 给 0.40 —— 它们量的是同一份活（见上方 ⚠ 段），给 0.20 只会让
     # 负载高的机器上这几条先于 facade 那条抖。`_read` / `types` 同理。
     "app.storage.hls._fmp4":    (set(), 0.40),   # stdlib only（ffmpeg 是运行时依赖，D5）
-    "app.storage.hls._idx":     (set(), 0.40),   # numpy 是它的货币（float64 数组）
+    "app.storage.hls._frame_timestamps":     (set(), 0.40),   # numpy 是它的货币（float64 数组）
     "app.storage.hls._write":   (set(), 0.40),   # 域货币 Frame
     "app.storage.hls._layout":  (set(), 0.40),   # stdlib only
-    "app.storage.hls._m3u8":    (set(), 0.40),   # stdlib only
-    # 读侧组合动作（可播段过滤 / 段级区间定位）与资源容器。两者的源码都是 stdlib-only
-    # （`_read` 只组合 `_layout` + `_m3u8`；`types` 是子包的底、不 import 同包任何模块），
-    # 但**本门禁验不到这一点** —— 见上方 BUDGET 开头的 ⚠ 段。
+    "app.storage.hls._segment_index": (set(), 0.40),   # stdlib + .types
+    # 读侧组合动作（严格清单快照 / 轨道元信息 / 回放清单 / 媒体定位）与资源模型。两者的源码
+    # 都是 stdlib-only（`_read` 只组合 `_layout` + `_segment_index` + `_timeline` + `_m3u8`；`types` 是
+    # 子包的底、不 import 同包任何模块），但**本门禁验不到这一点** —— 见上方 BUDGET 开头的 ⚠ 段。
     "app.storage.hls._read":    (set(), 0.40),
     "app.storage.hls.types":    (set(), 0.40),
-    # 媒体轴（MediaTimeline / PlacedSegment）：源码 stdlib + `.types`，不碰盘；同上量的是 facade
+    # 媒体轴（MediaTimeline / PlacedSegment / 断流判定）：源码 stdlib + `.types`，不碰盘；同上量的是 facade
     "app.storage.hls._timeline": (set(), 0.40),
+    # 导出执行（整轨转封装 / 区间裁剪）：`subprocess` / `pathlib` 都是 stdlib，
+    # `app.settings` 只在 `_ffmpeg_bin()` 函数体内读——挪到模块级会让 facade 导入即实例化配置。
+    "app.storage.hls._export":  (set(), 0.40),   # stdlib + `.types`（ffmpeg 是运行时依赖，D5）
+    # VOD 清单文本：stdlib only（math / datetime / typing）
+    "app.storage.hls._m3u8":     (set(), 0.40),
     # 服务层工具包。标记型 __init__（零 re-export），故这条盯的只是它自己；每个成员模块
     # 另行登记，由 test_layer_package_modules_are_all_budgeted 强制。
     # 平台 DB 只读层。包根标记型；其余三条都经 `database` 拉起 sqlalchemy + psycopg2 + settings
@@ -104,10 +109,6 @@ BUDGET = {
     "app.db.tasks":             (set(), 1.0),
     "app.db.alarms":            (set(), 1.0),
     "app.services.utils":              (set(), 0.20),
-    "app.services.utils.vod_playlist": (set(), 0.20),   # stdlib only（math / typing）
-    # 断流判定（阈值 + first_gap / total_gap_ms）。它 import `app.storage.hls`（媒体轴在那），
-    # 故预算照 hls 那条给 0.40 —— 量的是同一份活；它本身是 stdlib（typing）。
-    "app.services.utils.media_timeline": (set(), 0.40),
     "app.services.utils.task_queue":   (set(), 0.20),   # stdlib only
     "app.services.utils.worker_guard": (set(), 0.20),   # stdlib only
     # 收尸只调传进来的 Process / Queue 方法，自己不 import multiprocessing
@@ -127,7 +128,7 @@ BUDGET = {
     "app.services.algorithm.colorstrip.config": (set(), 0.40),   # yaml
     "app.services.algorithm.colorstrip.grader": (set(), 0.60),   # numpy
     "app.services.algorithm.colorstrip.cli":    (set(), 0.60),   # 同上；argparse 不加码
-    "app.services.lab.service":  (set(), 0.60),   # routers/lab 模块级 import 它；经 clip_builder 拽 hls（numpy），实测 ~0.17s
+    "app.services.lab.service":  (set(), 0.60),   # routers/lab 模块级 import 它；直接导入 hls（numpy），实测 ~0.17s
     # session（LAYER_PACKAGES 白名单包，逐模块登记）：channels 经 utils.metrics 拉起 prometheus_client，
     # config 吃 yaml，别的只有 stdlib + app.types
     "app.services.session":               (set(), 0.20),   # 标记型 __init__
@@ -169,7 +170,7 @@ BUDGET = {
     "app.daemons.health_monitor":          (set(), 0.20),
     "app.daemons.health_monitor.instance": (set(), 0.20),
     # recording 登记两条：包名那条是门面型（浅，基本只有 docstring），真正的守门人是
-    # `service` —— 它 import `app.storage.hls`，cv2 一旦从 `_encode` 的函数体挪到模块级，
+    # `service` —— 它 import `app.storage.hls`，cv2 一旦从 `_fmp4` 的函数体挪到模块级，
     # 这条会先红。
     "app.services.recording":         (set(), 1.0),
     "app.services.recording.service": (set(), 1.0),
@@ -319,7 +320,7 @@ def test_layer_package_modules_are_all_budgeted(package):
     补的是 20260909 记录里点名的那个洞：BUDGET 登记包名，而标记型 `__init__` 不加载任何
     域文件，于是「往包里塞 cv2 会先红」并不成立。逐模块登记 + 本条覆盖检查才成立。
 
-    模块名按目录层级拼，重域用子包（`hls/_m3u8.py` → `app.storage.hls._m3u8`）时同样成立；
+    模块名按目录层级拼，重域用子包（`hls/_segment_index.py` → `app.storage.hls._segment_index`）时同样成立；
     各级 `__init__` 折叠成所在包本身。
     """
     package_module = package.replace("/", ".")

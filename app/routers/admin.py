@@ -11,6 +11,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
+from app.storage import hls
 from app.services.session.instance import session_service
 from app.services.session.topics import queue_depths
 from app.services.inference.config import load_stage_config
@@ -287,7 +288,7 @@ def get_offline_alarms(
     task_id: int,
     step_id: int,
     run_id: Optional[int] = Query(None),
-    track: Literal["raw", "processed"] = Query("raw"),
+    track: hls.Track = Query(hls.Track.RAW),
 ):
     """该 run 的 `alarms.jsonl`，违规时刻换算到 `track` 轨的媒体刻度；`checked=false` = 没核对过。
 
@@ -308,6 +309,6 @@ def get_offline_alarms(
         for a in alarms or []
     ]
     return {
-        "task_id": task_id, "step_id": step_id, "run_id": run.run_id, "track": track,
+        "task_id": task_id, "step_id": step_id, "run_id": run.run_id, "track": track.value,
         "checked": alarms is not None, "items": items,
     }

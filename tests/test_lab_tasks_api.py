@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app.storage.hls import Track
 from app.db import tasks as db_tasks
 from app.main import app
 from app.types.exceptions import DatabaseError
@@ -69,7 +70,7 @@ async def test_db_mode_lists_disk_tasks_enriched_by_db(monkeypatch, tmp_storage)
 async def test_db_mode_drops_tasks_without_recordings_or_db_row(monkeypatch, tmp_storage):
     seed_hls_segments(101, 1, [1_700_000_000_000])      # 盘上有、库里有 → 列
     seed_hls_segments(102, 1, [1_700_000_000_000])      # 盘上有、库里没有 → 不列
-    seed_hls_segments(103, 1, [1_700_000_000_000], track="processed")  # 只有 processed → 不算有录像
+    seed_hls_segments(103, 1, [1_700_000_000_000], track=Track.PROCESSED)  # 只有 processed → 不算有录像
     _db_rows(monkeypatch, [_row(101), _row(103), _row(104)])          # 104 库里有、盘上没有 → 不列
 
     payload = await _get_tasks()
@@ -142,9 +143,9 @@ async def test_storage_mode_lists_tasks_with_raw_segments(monkeypatch, tmp_stora
     # task 101 step 3: 建了目录没写成段 → 送标清单里不该出现（list_step_ids 不过滤空 step）
     (tmp_storage / "101" / "3" / "hls").mkdir(parents=True)
     # task 202: 只有 processed 段，没有 raw → 不应入选
-    seed_hls_segments(202, 1, [1_700_000_000_000], track="processed")
-    # 非数字目录（.lab_exports、config 文件）应被跳过
-    (tmp_storage / ".lab_exports").mkdir()
+    seed_hls_segments(202, 1, [1_700_000_000_000], track=Track.PROCESSED)
+    # 非数字目录（.exports、config 文件）应被跳过
+    (tmp_storage / ".exports").mkdir()
     (tmp_storage / "lab_runtime_config.json").write_text("{}")
 
     transport = ASGITransport(app=app, client=("127.0.0.1", 9999))

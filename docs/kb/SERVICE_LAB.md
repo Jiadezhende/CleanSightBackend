@@ -19,7 +19,7 @@ Lab 负责把录像片段送往 Label Studio、将已落盘的整轨录像导出
 
 操作员在 raw 轨播放位置上选择区间。裁剪按已登记清单定位相交段，跨真实停顿的区间会拒绝，越过轨尾的请求按实际覆盖范围缩短。片段重新编码以满足精确裁剪，文件名与响应使用墙钟区间供溯源。
 服务逐文件上传到 Label Studio，文件名是素材在标注端的墙钟溯源入口。
-[裁剪实现](../../app/services/lab/clip_builder.py) · [断流与坐标](DESIGN_HLS_TIMELINE.md#4-墙钟与媒体位置都按轨道清单换算) · [上传客户端](../../app/services/lab/label_studio_client.py)
+[裁剪实现](../../app/services/lab/service.py) · [断流与坐标](DESIGN_HLS_TIMELINE.md#4-墙钟与媒体位置都按轨道清单换算) · [上传客户端](../../app/services/lab/label_studio_client.py)
 
 每个片段独立裁剪和上传，单片失败会体现在该片结果里，工作台可只重提失败片段。请求可保留失败产物，保留下来的目录目前没有自动回收。
 [提交逻辑](../../app/services/lab/service.py) · [工作台送标](../../app/static/console/pages/run-label.js)
@@ -27,7 +27,7 @@ Lab 负责把录像片段送往 Label Studio、将已落盘的整轨录像导出
 ## 整轨下载直接换容器
 
 整轨导出读取某个 run 所选轨的已发布段并换封装，无需重复编码。录制未结束时，下载得到导出时已登记的部分。完成响应后由路由回收临时产物。客户端断开可能留下残留文件，后续导出会清扫过期的整轨产物。
-[整轨导出](../../app/services/lab/step_exporter.py) · [下载路由](../../app/routers/lab.py)
+[整轨导出](../../app/services/lab/service.py) · [下载路由](../../app/routers/lab.py)
 
 两种导出都用有限的 VOD 清单处理已登记片段，并有 FFmpeg 超时。
 当前成功检查仍可能接受静默截短的产物，验收要求与已知缺口见 [分段拼接](DESIGN_SEGMENT_CONCAT.md#5-产物验收与失败模式)。

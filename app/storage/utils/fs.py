@@ -20,6 +20,7 @@ from __future__ import annotations
 import enum
 import logging
 import os
+import stat
 import shutil
 import uuid
 from pathlib import Path
@@ -90,14 +91,26 @@ def remove(path: Path, *, root: Optional[Path] = None) -> Removed:
     return Removed.REMOVED
 
 
-def purge_trash(*, root: Optional[Path] = None) -> int:
-    """清空 `{root}/.trash/`，返回清掉的条目数。删不掉的留着，下一轮再清；回收区不在返回 0。"""
+def purge_trash(*, root: Optional[Path] = None, skip_links: bool = False) -> int:
+    """清空 `{root}/.trash/`，返回删除数；失败下轮重试。
+
+    skip_links 用于导出回收，跳过链接和 Windows junction；默认保持原回收语义。"""
     trash = (root if root is not None else _root.path()) / TRASH_NAME
     try:
         entries = list(trash.iterdir())
     except OSError:
         return 0
-    return sum(1 for entry in entries if _rmtree(entry))
+    removed = 0
+    for entry in entries:
+        if skip_links:
+            try:
+                info = entry.lstat()
+                if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+                    continue
+            except OSError:
+                continue
+        removed += bool(_rmtree(entry))
+    return removed
 
 
 def ensure_dir(path: Path) -> Path:

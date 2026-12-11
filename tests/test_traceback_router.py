@@ -5,28 +5,33 @@
 - /traceback/task/{id}/playlist.m3u8：必填 step_id，动态 VOD 生成
 - /traceback/task/{id}/timeline：必填 step_id，仅返回该 step 的事件
 - /media/segment/{token}：合法 token 下载，伪造 token 拒绝
-- 路径穿越防御（判据是 `hls.parse_*_name` 解不解得出身份键，不是事后 `relative_to`）
+- token 只装身份：非法 track → 400；载荷形状错（缺 track / 段缺 ts_ms / init 带 ts_ms）→ 403
 
 落盘约定：{root}/{task_id}/{step_id}/{run_id}/hls/（`app.storage.hls` 域）
 """
 
+import ast
 import base64
 import hashlib
 import hmac
 import json
 import shutil
 import time
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Optional
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
+from app.storage.hls import Track
 from app.db import alarms as db_alarms
 from app.types.run import RunIdentity
 from app.main import app
 from app.routers.utils.media_token import MediaToken
 from app.storage import hls
+from app.storage.hls import _layout
 from app.storage.utils import root as _root
 from app.types.exceptions import DatabaseError
 from factories import make_run, seed_hls_segments
@@ -51,16 +56,8 @@ def _seed_task(task_id: int, step_id: int, ts_ms_list, write_init=True):
     return d
 
 
-def _forge_token(task_id: int, step_id: int, filename: str, kind: str, ttl: int = 300):
-    """绕过 `MediaToken.sign` 的文件名校验直接签一个 token。
-
-    签发侧本来就拦 `/`、`\\`、`..`，所以这种 token 只可能来自伪造；路由必须自己也拦得住
-    （纵深防御：签发与消费是两处独立的把关点）。
-    """
-    payload = {
-        "t": task_id, "s": step_id, "f": filename, "k": kind,
-        "e": int(time.time()) + ttl,
-    }
+def _raw_token(payload: dict) -> str:
+    """按给定 payload 直接签名 —— 绕过 `sign` 的形状校验，用于伪造载荷。"""
     payload_bytes = json.dumps(
         payload, separators=(",", ":"), ensure_ascii=False, sort_keys=True
     ).encode("utf-8")
@@ -70,6 +67,26 @@ def _forge_token(task_id: int, step_id: int, filename: str, kind: str, ttl: int 
         return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
     return f"{_b64(payload_bytes)}.{_b64(sig)}"
+
+
+def _forge_token(
+    task_id: int,
+    step_id: int,
+    kind: str,
+    track: str,
+    ts_ms: Optional[int] = None,
+    ttl: int = 300,
+):
+    """绕过 `MediaToken.sign` 的形状校验直接签一个 token。
+
+    签发侧已拦非法 track、段缺 ts_ms、init 带 ts_ms，所以这种 token 只可能来自伪造；
+    路由必须自己也拦得住（纵深防御：签发与消费是两处独立的把关点）。
+    """
+    payload = {"t": task_id, "s": step_id, "k": kind, "track": track,
+               "e": int(time.time()) + ttl}
+    if ts_ms is not None:
+        payload["ts_ms"] = ts_ms
+    return _raw_token(payload)
 
 
 @pytest.fixture
@@ -133,7 +150,7 @@ async def test_playlist_vod_generation(client, media_root):
 
 @pytest.mark.asyncio
 async def test_playlist_503_when_init_missing(client, media_root):
-    """缺 `{track}_init.mp4` 时 playlist 端点应 503——fMP4 无 init 段无法解码，
+    """缺 `{track.value}_init.mp4` 时 playlist 端点应 503——fMP4 无 init 段无法解码，
     （首段仍在编码）。"""
     _seed_task(task_id=42, step_id=1,
                ts_ms_list=[1_000], write_init=False)
@@ -143,8 +160,11 @@ async def test_playlist_503_when_init_missing(client, media_root):
     detail = resp.json().get("detail", {})
     assert isinstance(detail, dict)
     assert "init" in detail.get("error", "").lower()
-    # 只断言指认了缺失的具体文件，不绑定整句措辞
-    assert "raw_init.mp4" in detail.get("detail", "")
+    # 文案指认缺 init 的轨与原因，但不点名具体文件：文件名是落盘实现细节，
+    # 对调用方没有可操作价值（见 `_build_vod_playlist` 的注释）。
+    assert "raw track's init segment is missing" in detail.get("detail", "")
+    assert "task 42 step 1" in detail.get("detail", "")
+    assert "raw_init.mp4" not in detail.get("detail", "")
 
 
 @pytest.mark.asyncio
@@ -158,11 +178,7 @@ async def test_playlist_step_id_required(client, media_root):
 async def test_playlist_404_keeps_the_structured_body(client, media_root):
     """404 的 body 必须是结构化的（带 resource_type / resource_id），不是只有 detail。
 
-    收口前这里有两档 404，「盘上一个段都没有」那档走 `NotFoundError` → 全局处理器 →
-    结构化 body。两档塌成一档时若图省事改用裸 `HTTPException`，**响应体形态会静默从结构化
-    变成只有 detail**，按字段分支的客户端就断了——而状态码没变，只断言 404 的用例发现不了。
-
-    同时与上面那条 503 用例一起钉住两档检查的**先后**：段检查在 init 检查之前，
+    同时与 503 用例一起钉住两档检查的**先后**：段检查在 init 检查之前，
     不存在的资源不能先撞上"缺 init"而得到 503（"请重试"语义）。
     """
     resp = await client.get("/traceback/task/999/playlist.m3u8?step_id=1")
@@ -170,6 +186,23 @@ async def test_playlist_404_keeps_the_structured_body(client, media_root):
     body = resp.json()
     assert body["resource_type"] == "Segments"
     assert "task=999" in body["resource_id"]
+
+
+@pytest.mark.asyncio
+async def test_playlist_500_when_playlist_is_corrupt(client, media_root):
+    """损坏清单不能伪装成空轨 / 404；返回 500，且不把本地路径回显给客户端。"""
+    run = make_run(task_id=44, step_id=1, run_id=1_700_000_000_000)
+    playlist = _layout.segment_index_path(run, Track.RAW)
+    playlist.parent.mkdir(parents=True, exist_ok=True)
+    playlist.write_text("#EXTM3U\n#EXTINF:nan-ish,\n", encoding="utf-8")
+
+    resp = await client.get(
+        f"/traceback/task/44/playlist.m3u8?step_id=1&track=raw&run_id={run.run_id}"
+    )
+
+    assert resp.status_code == 500
+    detail = resp.json()["detail"]
+    assert detail == {"error": "HLS playlist is corrupt"}
 
 
 @pytest.mark.asyncio
@@ -309,7 +342,7 @@ async def test_timeline_gives_media_coordinates_for_the_progress_bar(
 
     body = (await client.get("/traceback/task/3/timeline?step_id=1")).json()
 
-    assert body["track"] == "raw"                            # 默认轨
+    assert body["track"] == Track.RAW                            # 默认轨
     assert body["media_duration_ms"] == 30_000               # Σ EXTINF
     assert body["duration_ms"] == 30_000                     # 无空洞时两者相等
     assert body["events"][0]["ts_ms"] == _TS0_MS + 12_000    # 墙钟原值不动
@@ -341,7 +374,7 @@ async def test_timeline_track_param_switches_the_media_axis(
     """两轨各自独立切段 → 媒体轴不同尺，故 `track` 是必要入参（前端切轨要重取）。"""
     _seed_task(task_id=5, step_id=1, ts_ms_list=[_TS0_MS, _TS0_MS + 10_000])
     # _seed_task 双轨同构，这里再给 processed 追一段，把两轨拉开
-    seed_hls_segments(5, 1, [_TS0_MS + 20_000], track="processed")
+    seed_hls_segments(5, 1, [_TS0_MS + 20_000], track=Track.PROCESSED)
     _install_alarms(monkeypatch, [])
 
     raw = (await client.get("/traceback/task/5/timeline?step_id=1&track=raw")).json()
@@ -349,8 +382,8 @@ async def test_timeline_track_param_switches_the_media_axis(
 
     assert raw["media_duration_ms"] == 20_000
     assert proc["media_duration_ms"] == 30_000
-    # 墙钟那组与 track 无关：恒取双轨并集
-    assert raw["duration_ms"] == proc["duration_ms"] == 30_000
+    # 墙钟范围恒取 raw，processed 追加的尾段不扩张范围。
+    assert raw["duration_ms"] == proc["duration_ms"] == 20_000
 
 
 @pytest.mark.asyncio
@@ -358,24 +391,80 @@ async def test_timeline_gap_total_is_zero_without_a_gap(client, media_root, monk
     """零断流的 step 必须报 0 —— 且**两轨都要**，哪怕两轨起止差很多。
 
     这条钉的是一个真误报：前端曾用「`duration_ms − media_duration_ms`」推断断流总量，
-    而前者是**双轨并集**墙钟跨度、后者是**单轨** Σ EXTINF，两者不同尺。推理起步晚于取流时
+    而前者是 raw 墙钟跨度、后者是所选轨 Σ EXTINF，两者不同尺。推理起步晚于取流时
     processed 首段晚于 raw 首段，于是零断流的 step 也会亮出"缺失 N 秒"。夹具刻意造成这个
     形状：两轨各自内部首尾相接（真的零空洞），但 processed 比 raw 晚起 15s。
     """
-    seed_hls_segments(8, 1, [_TS0_MS, _TS0_MS + 10_000], track="raw")
+    seed_hls_segments(8, 1, [_TS0_MS, _TS0_MS + 10_000], track=Track.RAW)
     seed_hls_segments(
-        8, 1, [_TS0_MS + 15_000, _TS0_MS + 25_000], track="processed"
+        8, 1, [_TS0_MS + 15_000, _TS0_MS + 25_000], track=Track.PROCESSED
     )
     _install_alarms(monkeypatch, [])
 
-    for track in ("raw", "processed"):
-        body = (await client.get(f"/traceback/task/8/timeline?step_id=1&track={track}")).json()
-        assert body["gap_total_ms"] == 0, f"{track} 轨零断流却报了空洞"
+    for track in (Track.RAW, Track.PROCESSED):
+        body = (await client.get(f"/traceback/task/8/timeline?step_id=1&track={track.value}")).json()
+        assert body["gap_total_ms"] == 0, f"{track.value} 轨零断流却报了空洞"
         assert body["has_gap"] is False
-        assert body["gaps"] == []
+        assert "gaps" not in body
         assert body["media_duration_ms"] == 20_000
-        # 并集墙钟跨度 35s 远大于任一单轨的 20s —— 相减法在这里会算出 15s 的假空洞
-        assert body["duration_ms"] == 35_000
+        assert body["start_ms"] == _TS0_MS
+        assert body["end_ms"] == _TS0_MS + 20_000
+        assert body["duration_ms"] == 20_000
+
+
+@pytest.mark.asyncio
+async def test_raw_range_does_not_change_processed_offsets_or_gaps(client, media_root, monkeypatch):
+    make_run(9, 1, run_id=_TS0_MS)
+    seed_hls_segments(9, 1, [_TS0_MS + 5_000, _TS0_MS + 15_000], track=Track.RAW)
+    seed_hls_segments(9, 1, [_TS0_MS, _TS0_MS + 30_000], track=Track.PROCESSED)
+    _install_alarms(monkeypatch, [_alarm(1, _TS0_MS + 32_000)])
+
+    raw = (await client.get("/traceback/task/9/timeline?step_id=1&track=raw")).json()
+    processed = (await client.get("/traceback/task/9/timeline?step_id=1&track=processed")).json()
+
+    for body in (raw, processed):
+        assert (body["start_ms"], body["end_ms"], body["duration_ms"]) == (
+            _TS0_MS + 5_000, _TS0_MS + 25_000, 20_000,
+        )
+        assert body["media_duration_ms"] == 20_000
+        assert body["events"][0]["ts_ms"] == _TS0_MS + 32_000
+    assert (raw["gap_total_ms"], raw["has_gap"]) == (0, False)
+    assert (processed["gap_total_ms"], processed["has_gap"]) == (20_000, True)
+    assert raw["events"][0]["media_offset_ms"] == 20_000
+    assert processed["events"][0]["media_offset_ms"] == 12_000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("track,media_duration", [("raw", 0), ("processed", 10_000)])
+async def test_processed_only_has_zero_raw_range(
+    client, media_root, monkeypatch, track, media_duration
+):
+    run = make_run(10, 1, run_id=_TS0_MS)
+    seed_hls_segments(10, 1, [_TS0_MS], track=Track.PROCESSED)
+    _install_alarms(monkeypatch, [_alarm(1, _TS0_MS + 2_000)])
+
+    response = await client.get(f"/traceback/task/10/timeline?step_id=1&track={track}")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["run_id"] == run.run_id
+    assert (body["start_ms"], body["end_ms"], body["duration_ms"]) == (0, 0, 0)
+    assert body["media_duration_ms"] == media_duration
+    assert body["gap_total_ms"] == 0
+    assert body["events"][0]["media_offset_ms"] == (2000 if track == "processed" else 0)
+
+
+@pytest.mark.asyncio
+async def test_raw_only_keeps_range_when_processed_is_requested(client, media_root, monkeypatch):
+    seed_hls_segments(11, 1, [_TS0_MS], track=Track.RAW)
+    _install_alarms(monkeypatch, [])
+
+    body = (await client.get("/traceback/task/11/timeline?step_id=1&track=processed")).json()
+
+    assert (body["start_ms"], body["end_ms"], body["duration_ms"]) == (
+        _TS0_MS, _TS0_MS + 10_000, 10_000,
+    )
+    assert body["media_duration_ms"] == 0
+    assert (body["gap_total_ms"], body["has_gap"]) == (0, False)
 
 
 @pytest.mark.asyncio
@@ -387,10 +476,7 @@ async def test_timeline_gap_total_counts_a_real_gap(client, media_root, monkeypa
 
     assert body["gap_total_ms"] == 20_000
     assert body["has_gap"] is True
-    # 断点在媒体轴第 10s（首段 EXTINF 10s 之后），墙钟空洞 [首段尾, 次段首)
-    assert body["gaps"] == [
-        {"media_ms": 10_000, "wall_from_ms": _TS0_MS + 10_000, "wall_to_ms": _TS0_MS + 30_000, "gap_ms": 20_000},
-    ]
+    assert "gaps" not in body
 
 
 @pytest.mark.asyncio
@@ -428,8 +514,7 @@ async def test_media_segment_with_valid_token(client, media_root):
     expected = (d / "processed_segment_1000.mp4").read_bytes()
 
     token = MediaToken.default().sign(
-        task_id=10, step_id=1,
-        filename="processed_segment_1000.mp4", kind="segment",
+        task_id=10, step_id=1, kind="segment", track=Track.PROCESSED, ts_ms=1_000,
     )
     resp = await client.get(f"/media/segment/{token}")
     assert resp.status_code == 200
@@ -447,9 +532,7 @@ async def test_media_segment_invalid_token_rejected(client, media_root):
 async def test_media_segment_kind_mismatch_rejected(client, media_root):
     _seed_task(task_id=10, step_id=1, ts_ms_list=[1_000])
     # 用 init kind 签发，但访问 segment 路由
-    token = MediaToken.default().sign(
-        10, 1, "init.mp4", kind="init"
-    )
+    token = MediaToken.default().sign(10, 1, "init", track=Track.RAW)
     resp = await client.get(f"/media/segment/{token}")
     assert resp.status_code == 403
 
@@ -458,7 +541,7 @@ async def test_media_segment_kind_mismatch_rejected(client, media_root):
 async def test_media_segment_missing_file_returns_404(client, media_root):
     # 签发指向不存在文件的 token
     token = MediaToken.default().sign(
-        999, 1, "processed_segment_1.mp4", kind="segment"
+        999, 1, "segment", track=Track.PROCESSED, ts_ms=1
     )
     resp = await client.get(f"/media/segment/{token}")
     assert resp.status_code == 404
@@ -466,17 +549,17 @@ async def test_media_segment_missing_file_returns_404(client, media_root):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "filename",
-    ["../../etc/passwd", "..\\..\\windows\\win.ini", "..", "raw_playlist.m3u8"],
+    "track",
+    ["../../etc/passwd", "RAW", "", "processed "],
 )
-async def test_media_segment_rejects_non_segment_names(client, media_root, filename):
-    """段名解不出 `SegmentRef` → 400，**不是 404**。
+async def test_media_segment_rejects_unknown_track(client, media_root, track):
+    """track 不在白名单 → 400，**不是 404**。
 
-    路径由 `hls.segment_path(ref)` 按结构重建，外部字符串根本不进入拼接，所以穿越串
-    连"文件不存在"都到不了——它在解析那一步就被判死。400 而非 404 也更诚实：请求本身
-    非法，不是资源缺失。
+    token 里的 track 只是身份值，路径由 `hls.query_segment` 按结构重建；非法值在白名单
+    那一步就被判死，连"文件不存在"都到不了。400 而非 404 也更诚实：请求本身非法，
+    不是资源缺失。
     """
-    token = _forge_token(10, 1, filename, kind="segment")
+    token = _forge_token(10, 1, "segment", track, ts_ms=1_000)
     resp = await client.get(f"/media/segment/{token}")
     assert resp.status_code == 400
 
@@ -492,7 +575,7 @@ async def test_media_init_with_valid_token(client, media_root):
     expected = (d / "raw_init.mp4").read_bytes()
 
     token = MediaToken.default().sign(
-        task_id=10, step_id=1, filename="raw_init.mp4", kind="init",
+        task_id=10, step_id=1, kind="init", track=Track.RAW,
     )
     resp = await client.get(f"/media/init/{token}")
     assert resp.status_code == 200
@@ -505,7 +588,7 @@ async def test_media_init_kind_mismatch_rejected(client, media_root):
     """segment kind 的 token 不能从 /media/init 拿数据。"""
     _seed_task(task_id=10, step_id=1, ts_ms_list=[1_000])
     token = MediaToken.default().sign(
-        10, 1, "init.mp4", kind="segment",
+        10, 1, "segment", track=Track.RAW, ts_ms=1_000,
     )
     resp = await client.get(f"/media/init/{token}")
     assert resp.status_code == 403
@@ -513,22 +596,45 @@ async def test_media_init_kind_mismatch_rejected(client, media_root):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "filename",
-    ["evil_init.mp4", "init.mp4", "_init.mp4", "processed_segment_1000.mp4"],
+    "track",
+    ["evil_init.mp4", "init.mp4", "", "RAW"],
 )
-async def test_media_init_rejects_lookalike_init_names(client, media_root, filename):
-    """`evil_init.mp4` 必须 400 —— 这是 `endswith("init.mp4")` 放行、
-    `hls.parse_init_name` 拦下的那一类名字（判据是完整匹配 `{raw|processed}_init.mp4`）。
+async def test_media_init_rejects_unknown_track(client, media_root, track):
+    """track 不是白名单值 → 400。
 
-    裸 `init.mp4` 同样不合法：两轨各有各的 init，不带 track 前缀的名字指不出任何一份。
-    段名也不行：init kind 的 token 不能借此读其它 mp4 段。
+    以前这里拦的是"长得像 init 的名字"（`evil_init.mp4` / 裸 `init.mp4`）；现在名字根本
+    不进协议，拦的是身份值本身——它指不出任何一条轨。
     """
     hls_dir = _seed_task(task_id=11, step_id=1, ts_ms_list=[1_000])
     (hls_dir / "evil_init.mp4").write_bytes(b"pwned")
 
-    token = MediaToken.default().sign(11, 1, filename, kind="init")
+    token = _forge_token(11, 1, "init", track)
     resp = await client.get(f"/media/init/{token}")
     assert resp.status_code == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path_kind,payload",
+    [
+        # 段 token 缺 ts_ms
+        ("segment", {"k": "segment", "track": Track.RAW.value}),
+        # 段 token 的 ts_ms 为负
+        ("segment", {"k": "segment", "track": Track.RAW.value, "ts_ms": -5}),
+        # init token 多带 ts_ms
+        ("init", {"k": "init", "track": Track.RAW.value, "ts_ms": 1_000}),
+        # 旧版载荷形态：带 filename、无 track（换版后在途 token）
+        ("init", {"k": "init", "f": "raw_init.mp4"}),
+    ],
+)
+async def test_media_malformed_payload_rejected(client, media_root, path_kind, payload):
+    """签名有效但载荷形状非法 → 403（token 本身不可信，不是资源缺失）。"""
+    _seed_task(task_id=12, step_id=1, ts_ms_list=[1_000])
+    body = {"t": 12, "s": 1, "e": int(time.time()) + 300}
+    body.update(payload)
+    token = _raw_token(body)
+    resp = await client.get(f"/media/{path_kind}/{token}")
+    assert resp.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -539,7 +645,7 @@ async def test_media_init_missing_file_returns_404(client, media_root):
         ts_ms_list=[1_000], write_init=False,
     )
     token = MediaToken.default().sign(
-        11, 1, "raw_init.mp4", kind="init",
+        11, 1, "init", track=Track.RAW,
     )
     resp = await client.get(f"/media/init/{token}")
     assert resp.status_code == 404
@@ -621,7 +727,7 @@ async def test_playlist_tokens_lock_the_run(client, media_root):
 
     payload = MediaToken.default().verify(token, kind="segment")
     assert payload.run_id == a.run_id
-    assert payload.filename == hls.segment_name(hls.SegmentRef("raw", a.run_id))
+    assert (payload.track, payload.ts_ms) == (Track.RAW, a.run_id)
     assert (await client.get(f"/media/segment/{token}")).status_code == 200
 
     shutil.rmtree(_root.run_path(a))
@@ -630,10 +736,59 @@ async def test_playlist_tokens_lock_the_run(client, media_root):
 
 @pytest.mark.asyncio
 async def test_token_without_run_id_resolves_the_latest_visible_run(client, media_root):
-    """上线前签发的 token 没有 run_id：按最新可见 run 解析，不因缺字段校验失败。"""
+    """token 可以不带 run_id：按最新可见 run 解析，不因缺该字段校验失败。"""
     _, b = _seed_two_runs(9)
     token = MediaToken.default().sign(
-        9, 1, hls.segment_name(hls.SegmentRef("raw", b.run_id)), kind="segment",
+        9, 1, "segment", track=Track.RAW, ts_ms=b.run_id,
     )
     assert MediaToken.default().verify(token, kind="segment").run_id is None
     assert (await client.get(f"/media/segment/{token}")).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# 结构门禁：回放路由不再自行判断 init 是否可用
+# ---------------------------------------------------------------------------
+
+
+class TestTracebackHoldsNoInitChecks:
+    """`init` 的存在性归 `hls.build_playlist`；路由只做 HTTP 映射。
+
+    AST 断言补的是“迁移只改了一半、路由又去拼 init 路径 / 用布尔查询问在不在”这类
+    看不见的回归。
+    """
+
+    ROUTER = Path(__file__).resolve().parents[1] / "app" / "routers" / "traceback.py"
+    FORBIDDEN = {"init_path", "query_has_init", "init_name", "query_has_segments"}
+
+    def _hls_attrs(self):
+        tree = ast.parse(self.ROUTER.read_text(encoding="utf-8"), filename=str(self.ROUTER))
+        return {
+            node.attr
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "hls"
+        }
+
+    def test_no_path_or_boolean_init_checks(self):
+        assert not self._hls_attrs() & self.FORBIDDEN
+
+    def test_uses_playlist_builder(self):
+        assert "build_playlist" in self._hls_attrs()
+
+
+@pytest.mark.asyncio
+async def test_playlist_http_boundary_passes_enum_to_domain(client, media_root, monkeypatch):
+    _seed_task(701, 1, [1_700_000_000_000])
+    calls = []
+    build = hls.build_playlist
+    def capture(run, track, *, init_uri_encoder, segment_uri_encoder):
+        assert isinstance(track, Track)
+        calls.append(track)
+        return build(run, track, init_uri_encoder=init_uri_encoder,
+                     segment_uri_encoder=segment_uri_encoder)
+    monkeypatch.setattr(hls, "build_playlist", capture)
+    response = await client.get("/traceback/task/701/playlist.m3u8?step_id=1&track=raw")
+    assert response.status_code == 200
+    assert calls == [Track.RAW]
+    assert "Track.RAW" not in response.text

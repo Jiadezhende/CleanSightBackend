@@ -9,11 +9,11 @@ storage —— 数据层：内存数据模型与 `{storage_root}/` 下盘上数�
 
     {root}/{task_id}/{step_id}/{run_id}/
       hls/        {track}_segment_{ts_ms}.mp4 / {track}_init.mp4
-                  {track}_playlist.m3u8 / raw_segment_{ts_ms}.idx
+                  {track}_segments.jsonl / raw_segment_{ts_ms}.timestamps.f64
       inference/  detections.jsonl / temporal.jsonl / label_probs.npz
 
 run 目录只由 `runs.allocate` 建，写者只建域这一级。存储根下除数字命名的 task 目录外只有
-`.trash/`（`utils.fs.remove` 的回收区）与 `.lab_exports/`。域名过 `utils.root.DOMAINS` 白名单，笔误当场 `ValueError`。
+`.trash/`（`utils.fs.remove` 的回收区）与 `.exports/`。域名过 `utils.root.DOMAINS` 白名单，笔误当场 `ValueError`。
 
 ## 对外：一域一个 import 名，模块函数，不出句柄
 
@@ -27,8 +27,8 @@ run 目录只由 `runs.allocate` 建，写者只建域这一级。存储根下�
 
     from app.storage import hls, runs, tasks as step_tasks
     run = runs.query(task_id, step_id)                         # None → 404
-    ref = hls.insert_segment(run, "raw", frames)               # 交内存对象，拿身份键
-    hls.segment_path(run, ref)                                 # 域内定位归域文件
+    meta = hls.query_track(run, hls.Track.RAW)                         # 交身份，拿轨道快照
+    hls.query_segment(run, "raw", meta.segments[0].start_ms)   # 已校验存在的段路径
     step_tasks.list_step_ids(task_id)                          # 跨域操作归 tasks
 
 薄域用单文件、重域用子包，对外看不出区别（子包 `__init__` 是 facade，re-export 会连带

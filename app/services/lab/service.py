@@ -1,4 +1,4 @@
-"""送标服务：校验区间 → 剪片 → 上传 Label Studio → 清理；另有整段导出与 LS 探活。无活体，模块函数。
+"""送标服务：校验区间 → 剪片 → 上传 Label Studio → 释放使用权；另有整段导出与 LS 探活。无活体，模块函数。
 
     ls_url, ls_token = require_label_studio()            # 未配置 → LabelStudioNotConfiguredError
     project_id = resolve_project_id(requested)           # → ValidationError
@@ -6,32 +6,27 @@
     limits = submit_limits()                             # 校验用的那组上限，供前端显示与预检
     out = submit_clips(run, clips, project_id=project_id, ls_url=ls_url, ls_token=ls_token,
                        keep_artifacts_on_failure=True)   # 阻塞：ffmpeg + urlopen，别在事件循环上调
-    path = export_step(run, track)                       # 阻塞；产物归调用方删
+    download = export_step(run, track)                       # 阻塞；使用权交给响应
     reachable, err = ping_label_studio(ls_url, ls_token) # 阻塞；不抛
 
 - **`submit_clips` 不校验**：`clips` 必须是 `validate_clips` 的返回值；「run 有没有 raw 段」由调用方先判。
 - 校验文案里的 `clip[{i}]` 是**排序后**下标，不是请求里的原始下标。
-- 单段失败不抛，落在 `ClipOutcome.error_code`；只有非预期异常会冒出（此时 job_dir 不清理）。
+- 单段失败不抛，落在 `ClipOutcome.error_code`；只有非预期异常会冒出（此时也释放使用权，残留交给 TTL）。
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from app.storage import hls
 from app.types.exceptions import ValidationError
 from app.types.run import RunIdentity
+from app.storage import exports
 
 from . import runtime_config
-from .clip_builder import (
-    ClipBuilder,
-    ClipBuildError,
-    ClipRangeGapError,
-    ClipRangeOutOfBoundsError,
-    ClipSpec,
-)
 from .label_studio_client import LabelStudioClient
-from .step_exporter import StepExporter
 from .types import (
     ERR_FFMPEG_FAILED,
     ERR_LS_BAD_RESPONSE,
@@ -43,8 +38,8 @@ from .types import (
 )
 
 
-# 导出策略由 Lab 维护；接口返回和提交校验共用同一组上限。
-_EXPORT_FFMPEG_PRESET = "veryfast"
+# 导出策略由 Lab 维护；接口返回和提交校验共用同一组上限。媒体执行配置（ffmpeg 路径、编码
+# preset）不在这里——它在 `app.storage.hls` 执行时自读。
 _EXPORT_MAX_CLIP_MS = 300_000
 _EXPORT_MAX_TOTAL_MS = 1_800_000
 _EXPORT_MAX_CLIPS_PER_SUBMIT = 20
@@ -52,6 +47,18 @@ _EXPORT_MAX_CLIPS_PER_SUBMIT = 20
 
 class LabelStudioNotConfiguredError(Exception):
     """LS url 或 token 未配置（url 在送标页面设，token 只来自 env）。"""
+
+
+class StepExportError(Exception):
+    """整轨导出失败基类，路由映射 500。"""
+
+
+class StepExportNoSegments(StepExportError):
+    """该 run 该轨没有可导出的段，路由映射 404。"""
+
+
+class StepExportInitMissing(StepExportError):
+    """该轨缺 init，路由映射 503。"""
 
 
 def require_label_studio() -> Tuple[str, str]:
@@ -143,71 +150,67 @@ def submit_clips(
     ls_token: str,
     keep_artifacts_on_failure: bool,
 ) -> SubmitOutcome:
-    """逐段剪片并上传到 LS project；全成功或不要求保留时删掉 job_dir。"""
-    from app.settings import settings as s
-
-    temp_root = Path(s.lab_export_temp_dir) if s.lab_export_temp_dir else None
-    builder = ClipBuilder(
-        ffmpeg_bin=s.ffmpeg_path,
-        temp_root=temp_root,
-        preset=_EXPORT_FFMPEG_PRESET,
-        max_duration_ms=_EXPORT_MAX_CLIP_MS,
-    )
-    ls = LabelStudioClient(
-        base_url=ls_url,
-        token=ls_token,
-    )
-
-    job_dir = builder.new_job_dir()
-    results: List[ClipOutcome] = []
-    for c in clips:
-        spec = ClipSpec(
-            run=run,
-            start_media_ms=c.start_media_ms,
-            end_media_ms=c.end_media_ms,
-        )
-        results.append(_process_one(spec, builder, ls, project_id, job_dir))
-
-    retained: Optional[Path] = None
-    if keep_artifacts_on_failure and not all(r.success for r in results):
-        retained = job_dir
-    else:
-        builder.cleanup(job_dir)
-    return SubmitOutcome(job_dir=retained, clips=results)
+    """逐段裁剪并上传；锁覆盖整个提交，失败目录按需回显，文件统一 TTL 回收。"""
+    ls = LabelStudioClient(base_url=ls_url, token=ls_token)
+    with exports.allocate() as job:
+        results: List[ClipOutcome] = []
+        for index, clip in enumerate(clips):
+            results.append(_process_one(run, clip, ls, project_id, job.file(f"clip_{index}.mp4")))
+        retained = job.path if keep_artifacts_on_failure and not all(r.success for r in results) else None
+        return SubmitOutcome(job_dir=retained, clips=results)
 
 
 def _process_one(
-    spec: ClipSpec,
-    builder: ClipBuilder,
+    run: RunIdentity,
+    clip: ClipRange,
     ls: LabelStudioClient,
     project_id: int,
-    job_dir: Path,
+    output_path: Path,
 ) -> ClipOutcome:
-    """build → 上传，返回单段结果（不抛）。"""
-    try:
-        clip_res = builder.build_one(spec, job_dir)
-    except ClipRangeOutOfBoundsError as e:
+    """裁剪 → 上传，返回单段结果（业务失败不抛）。"""
+    duration_ms = clip.end_media_ms - clip.start_media_ms
+    error = None
+    if duration_ms <= 0:
+        error = f"Invalid range: {clip.start_media_ms}, {clip.end_media_ms}"
+    elif duration_ms > _EXPORT_MAX_CLIP_MS:
+        error = f"Clip duration {duration_ms} ms exceeds max {_EXPORT_MAX_CLIP_MS} ms"
+    if error is not None:
         return ClipOutcome(
-            start_media_ms=spec.start_media_ms, end_media_ms=spec.end_media_ms, success=False,
+            start_media_ms=clip.start_media_ms, end_media_ms=clip.end_media_ms, success=False,
+            error_code=ERR_FFMPEG_FAILED, error=error,
+        )
+
+    try:
+        # 送标只吃 raw 原始画面，墙钟端点由 HLS 同一次选段返回。
+        clip_res = hls.export_clip(
+            run, hls.Track.RAW, hls.MediaRange(clip.start_media_ms, clip.end_media_ms),
+            output_path=output_path,
+        )
+    except hls.ExportNoSegments as e:
+        return ClipOutcome(
+            start_media_ms=clip.start_media_ms, end_media_ms=clip.end_media_ms, success=False,
             error_code=ERR_RANGE_OUT_OF_BOUNDS, error=str(e),
         )
-    except ClipRangeGapError as e:
+    except hls.ExportRangeGapError as e:
         return ClipOutcome(
-            start_media_ms=spec.start_media_ms, end_media_ms=spec.end_media_ms, success=False,
+            start_media_ms=clip.start_media_ms, end_media_ms=clip.end_media_ms, success=False,
             error_code=ERR_RANGE_GAP, error=str(e),
         )
-    except ClipBuildError as e:
+    except (hls.InitMissing, hls.ExportError) as e:
         return ClipOutcome(
-            start_media_ms=spec.start_media_ms, end_media_ms=spec.end_media_ms, success=False,
+            start_media_ms=clip.start_media_ms, end_media_ms=clip.end_media_ms, success=False,
             error_code=ERR_FFMPEG_FAILED, error=str(e),
         )
 
-    # 不带元数据：LS /import 文件上传模式忽略 multipart 里的非文件字段，溯源只剩文件名里的墙钟区间。
-    ls_res = ls.import_clip(project_id, clip_res.output_path)
+    # 不带元数据：LS /import 文件上传模式忽略 multipart 里的非文件字段，导出按序号命名，上传文件名保留墙钟区间与序号。
+    ls_res = ls.import_clip(
+        project_id, clip_res.output_path,
+        upload_name=f"{clip_res.output_path.stem}_{clip_res.start_wall_ms}_{clip_res.end_wall_ms}.mp4",
+    )
     if not ls_res.success:
         return ClipOutcome(
-            start_media_ms=spec.start_media_ms, end_media_ms=spec.end_media_ms, success=False,
-            start_ms=clip_res.start_ms, end_ms=clip_res.end_ms,
+            start_media_ms=clip.start_media_ms, end_media_ms=clip.end_media_ms, success=False,
+            start_ms=clip_res.start_wall_ms, end_ms=clip_res.end_wall_ms,
             duration_ms=clip_res.duration_ms,
             size_bytes=clip_res.size_bytes,
             n_source_segments=clip_res.n_source_segments,
@@ -216,8 +219,8 @@ def _process_one(
         )
 
     return ClipOutcome(
-        start_media_ms=spec.start_media_ms, end_media_ms=spec.end_media_ms, success=True,
-        start_ms=clip_res.start_ms, end_ms=clip_res.end_ms,
+        start_media_ms=clip.start_media_ms, end_media_ms=clip.end_media_ms, success=True,
+        start_ms=clip_res.start_wall_ms, end_ms=clip_res.end_wall_ms,
         label_studio_task_id=ls_res.task_id,
         duration_ms=clip_res.duration_ms,
         size_bytes=clip_res.size_bytes,
@@ -225,20 +228,34 @@ def _process_one(
     )
 
 
-def export_step(run: RunIdentity, track: str) -> Path:
-    """把该 run 某轨全部落盘段 remux 成单个 mp4，返回产物路径（调用方负责删）。
+@dataclass(frozen=True)
+class StepDownload:
+    """整轨导出产物与使用权；调用方在响应结束（含失败 / 断开 / 取消）时 `job.close()`。"""
 
-    异常即 `StepExporter.export` 的：`StepExportNoSegments` / `StepExportInitMissing` /
-    `StepExportError`（前两者是它的子类，调用方先接子类）。
+    output_path: Path
+    job: exports.ExportJob
+
+
+def export_step(run: RunIdentity, track: hls.Track) -> StepDownload:
+    """把该 run 某轨全部落盘段 remux 成单个 mp4，返回产物与使用权（调用方在响应结束时释放锁）。
+
+    异常分三档：`StepExportNoSegments` / `StepExportInitMissing` /
+    `StepExportError`（前两者是它的子类，调用方先接子类）。失败也释放锁，文件交给 TTL。
     """
-    from app.settings import settings as s
-
-    temp_root = Path(s.lab_export_temp_dir) if s.lab_export_temp_dir else None
-    exporter = StepExporter(
-        ffmpeg_bin=s.ffmpeg_path,
-        temp_root=temp_root,
-    )
-    return exporter.export(run, track)
+    job = exports.allocate()
+    try:
+        try:
+            result = hls.export_track(run, track, output_path=job.file("output.mp4"))
+        except hls.ExportNoSegments as e:
+            raise StepExportNoSegments(str(e)) from e
+        except hls.InitMissing as e:
+            raise StepExportInitMissing(str(e)) from e
+        except hls.ExportError as e:
+            raise StepExportError(str(e)) from e
+    except BaseException:
+        job.close()
+        raise
+    return StepDownload(result.output_path, job)
 
 
 def ping_label_studio(url: str, token: str) -> Tuple[bool, Optional[str]]:

@@ -1,21 +1,24 @@
 """
 存储 TTL 清理 Worker（单例见 `instance.py`，启停见包 `lifespan()`）
 
-职责（每轮依次）：
+录制扫描职责（保持原有周期）：
 - 清空回收区 `{db_dir}/.trash/`（上一轮 rmtree 没删掉的残留）
 - 删除**目录自身 mtime** 超过 cleanup_days 天的 step 目录（2026-05 起 step 为最小粒度），
   删除走 `app.storage.utils.fs.remove`（先 rename 进回收区，原子）
 - 顺手清空被全部 step 抽走后留下的空 task_id 目录（只认数字目录名）
 
+导出扫描独立运行：按任务 lease 时间戳与文件锁回收 .exports，默认每分钟扫描。
 判据为什么是 step 目录自身的 mtime，见 `_scan_and_clean` 的 docstring。
 """
 
 import logging
+import re
 import threading
 import time
 from pathlib import Path
 
 from app.storage.utils import fs as _fs
+from app.storage import exports
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +31,20 @@ class CleanupWorker:
         db_dir: Path,
         cleanup_days: int,
         interval_seconds: int = 3600,
+        *,
+        enable_cleanup: bool = True,
+        enable_export_cleanup: bool = True,
+        export_ttl_seconds: int = 1800,
+        export_cleanup_interval_seconds: int = 60,
+        export_root: Path | None = None,
     ):
+        self.enable_cleanup = enable_cleanup
+        self.enable_export_cleanup = enable_export_cleanup
+        self.export_ttl_seconds = export_ttl_seconds
+        self.export_interval = export_cleanup_interval_seconds
+        self.export_root = export_root
+        if min(interval_seconds, export_cleanup_interval_seconds, export_ttl_seconds) <= 0:
+            raise ValueError("Cleanup intervals and export TTL must be positive")
         self.db_dir = db_dir
         self.cleanup_days = cleanup_days
         self.interval_seconds = interval_seconds
@@ -52,14 +68,73 @@ class CleanupWorker:
             self._thread.join(timeout=timeout)
 
     def _run(self) -> None:
-        # 首次等待一个 interval，避免启动时立即扫描
-        while not self._stop_event.wait(timeout=self.interval_seconds):
+        if not self.enable_export_cleanup:
+            logger.warning("[CleanupWorker] Export TTL cleanup disabled; export files will accumulate")
+        now = time.monotonic()
+        step_due = now + self.interval_seconds
+        export_due = now + self.export_interval
+        while self.enable_cleanup or self.enable_export_cleanup:
+            due = min(step_due if self.enable_cleanup else float("inf"),
+                      export_due if self.enable_export_cleanup else float("inf"))
+            if self._stop_event.wait(max(0, due - time.monotonic())):
+                return
+            now = time.monotonic()
+            if self.enable_cleanup and now >= step_due:
+                self._safe_scan(self._scan_and_clean)
+                step_due = time.monotonic() + self.interval_seconds
+            if self.enable_export_cleanup and now >= export_due:
+                self._safe_scan(self._scan_exports)
+                export_due = time.monotonic() + self.export_interval
+
+    @staticmethod
+    def _safe_scan(scan) -> None:
+        try:
+            scan()
+        except Exception:
+            logger.exception("[CleanupWorker] Scan failed; will retry next interval")
+
+    def _scan_exports(self) -> int:
+        """Only expired, unlocked export jobs; use the export root's own trash."""
+        root = self.export_root if self.export_root is not None else exports.root_path()
+        if not root.exists() or exports.is_link(root):
+            return 0
+        trash = root / _fs.TRASH_NAME
+        if trash.exists() and exports.is_link(trash):
+            logger.warning("[CleanupWorker] Skip linked export trash | path=%s", trash)
+            return 0
+        # Avoid following links/junctions even in a leftover trash entry.
+        _fs.purge_trash(root=root, skip_links=True)
+        cutoff = time.time() - self.export_ttl_seconds
+        deleted = 0
+        for path in self._iterdir(root):
             try:
-                self._scan_and_clean()
-            except Exception:
-                # L1 边界层：捕获扫描中一切未预期异常，记录后继续下一轮
-                # 不做函数级重试（L2），因为此处需要的是线程存活而非立即重试
-                logger.exception("[CleanupWorker] Unexpected error during scan, will retry next interval")
+                if exports.is_link(path):
+                    continue
+                modern = bool(re.fullmatch(r"[0-9a-f]{32}", path.name)) and path.is_dir()
+                legacy = (bool(re.fullmatch(r"[0-9a-f]{12}", path.name)) and path.is_dir()
+                          or path.is_file() and path.match("step_*.mp4"))
+                if not (modern or legacy):
+                    continue
+                lease = path / ".lease" if modern else None
+                if lease is not None and lease.exists():
+                    if exports.is_link(lease):
+                        continue
+                    with lease.open("r+b") as stream:
+                        if not exports.try_lock(stream):
+                            continue
+                        # Re-read after locking: release may have renewed the TTL.
+                        if lease.stat().st_mtime > cutoff:
+                            continue
+                elif path.stat().st_mtime > cutoff:
+                    continue
+                # Released jobs are never reopened. Windows requires closing the lock
+                # handle before moving the directory; other sweepers may win the race.
+                if _fs.remove(path, root=root) is _fs.Removed.REMOVED:
+                    deleted += 1
+                    logger.info("[CleanupWorker] Deleted export | path=%s", path)
+            except OSError:
+                logger.warning("[CleanupWorker] Export cleanup failed | path=%s", path, exc_info=True)
+        return deleted
 
     def _scan_and_clean(self) -> int:
         """扫描并删除过期 step 目录 + 清空 task_id 父目录，返回删除的 step 数量。
@@ -97,7 +172,7 @@ class CleanupWorker:
                 logger.info("[CleanupWorker] Deleted step dir: %s", step_dir)
 
         # 顺手清理被掏空的 task_id 父目录（仅删空目录，rmdir 对非空目录会安全失败）。
-        # 只认数字目录名：`.trash/`、`.lab_exports/` 空着也不归这里删
+        # 只认数字目录名：`.trash/`、`.exports/` 空着也不归这里删
         empty_tasks = 0
         for task_dir in self._iterdir(self.db_dir):
             if not task_dir.is_dir() or not task_dir.name.isdigit():
@@ -125,8 +200,8 @@ class CleanupWorker:
     def _iter_step_dirs(self):
         """`{db_dir}/{task_id}/{step_id}/` 全体，**两级都只认十进制数字目录名**。
 
-        数字过滤不是洁癖：存储根下还住着 `.lab_exports/`（lab 导出临时件，自带 30 分钟孤儿
-        扫描）与 `.trash/`（回收区）。判据只看目录 mtime，不由这里显式挡，一个 15 天没动过的
+        数字过滤使 `.exports/`（导出任务，独立扫描）与 `.trash/`（回收区）不进入
+        step 扫描。判据只看目录 mtime，不由这里显式挡，一个 15 天没动过的
         导出临时目录就会被当成过期 step 删掉。
 
         **不复用 `app.storage.tasks.list_step_ids`**：本 worker 扫的是注入的 `self.db_dir`，
