@@ -73,12 +73,11 @@ def build_playlist(
     if not snapshot.segments:
         raise NoSegments(f"No {track.value} segments for {run}")
     query_init(run, track)
-    return _m3u8.render(
-        run, track, snapshot.segments,
-        init_uri_encoder=init_uri_encoder,
-        segment_uri_encoder=segment_uri_encoder,
-        include_program_date_time=True,
+    renderer = _m3u8.PlaylistRenderer(
+        init_uri=init_uri_encoder(run, track),
+        uri_encoder=lambda start_ms: segment_uri_encoder(run, track, start_ms),
     )
+    return renderer.render(snapshot.segments, include_program_date_time=True)
 
 
 def query_segment(run: RunIdentity, track: Track, start_ms: int) -> Path:

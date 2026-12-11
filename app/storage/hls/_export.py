@@ -228,14 +228,13 @@ def _write_manifest(
     HLS demuxer 按**清单自身所在目录**解析相对 URI，所以素材不在清单旁边时必须写绝对路径。
     URI 用正斜杠：Windows 反斜杠形态 ffmpeg 解析不到（实测首段即失败）。
     """
-    text = _m3u8.render(
-        run, track, rows,
-        init_uri_encoder=lambda run, track: _to_abs_posix_uri(init_path),
-        segment_uri_encoder=lambda run, track, start_ms: _to_abs_posix_uri(
+    renderer = _m3u8.PlaylistRenderer(
+        init_uri=_to_abs_posix_uri(init_path),
+        uri_encoder=lambda start_ms: _to_abs_posix_uri(
             _layout.segment_path(run, track, start_ms)
         ),
-        include_program_date_time=False,
     )
+    text = renderer.render(rows, include_program_date_time=False)
     try:
         with path.open("x", encoding="utf-8") as stream:
             stream.write(text)

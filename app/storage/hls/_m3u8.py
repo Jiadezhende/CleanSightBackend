@@ -7,10 +7,9 @@ ENDLIST、init URI 和可选 PDT 由本模块统一生成。
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Sequence
+from typing import Callable, Sequence
 
-from app.types.run import RunIdentity
-from .types import InitUriEncoder, SegmentUriEncoder, SegmentMeta, Track
+from .types import SegmentMeta
 
 
 def _program_date_time(wall_ms: int) -> str:
@@ -30,33 +29,36 @@ def _require_uri(value: str, what: str) -> str:
     return value
 
 
-def render(
-    run: RunIdentity,
-    track: Track,
-    segments: Sequence[SegmentMeta],
-    *,
-    init_uri_encoder: InitUriEncoder,
-    segment_uri_encoder: SegmentUriEncoder,
-    include_program_date_time: bool,
-) -> str:
-    """已选段 → URI 编码 → VOD 文本；不读盘、不选段、不写文件。"""
-    if not segments:
-        raise ValueError("Cannot render a VOD playlist with no entries")
-    init_uri = _require_uri(init_uri_encoder(run, track), "init_uri")
-    target_duration = max((max(seg.duration_ms for seg in segments) + 999) // 1000, 1)
-    lines = [
-        "#EXTM3U",
-        "#EXT-X-VERSION:7",
-        "#EXT-X-PLAYLIST-TYPE:VOD",
-        f"#EXT-X-TARGETDURATION:{target_duration}",
-        "#EXT-X-MEDIA-SEQUENCE:0",
-        f'#EXT-X-MAP:URI="{init_uri}"',
-    ]
-    for segment in segments:
-        if include_program_date_time:
-            lines.append(f"#EXT-X-PROGRAM-DATE-TIME:{_program_date_time(segment.start_ms)}")
-        seconds, milliseconds = divmod(segment.duration_ms, 1000)
-        lines.append(f"#EXTINF:{seconds}.{milliseconds:03d},")
-        lines.append(_require_uri(segment_uri_encoder(run, track, segment.start_ms), "segment uri"))
-    lines.append("#EXT-X-ENDLIST")
-    return "\n".join(lines) + "\n"
+class PlaylistRenderer:
+    """绑定资源 URI 规则，再独立渲染段集合；不保存段列表或渲染进度。"""
+
+    def __init__(self, *, init_uri: str, uri_encoder: Callable[[int], str]):
+        self._init_uri = _require_uri(init_uri, "init_uri")
+        self._uri_encoder = uri_encoder
+
+    def render(
+        self,
+        segments: Sequence[SegmentMeta],
+        *,
+        include_program_date_time: bool,
+    ) -> str:
+        """已选段 → VOD 文本；不读盘、不选段、不写文件。"""
+        if not segments:
+            raise ValueError("Cannot render a VOD playlist with no entries")
+        target_duration = max((max(seg.duration_ms for seg in segments) + 999) // 1000, 1)
+        lines = [
+            "#EXTM3U",
+            "#EXT-X-VERSION:7",
+            "#EXT-X-PLAYLIST-TYPE:VOD",
+            f"#EXT-X-TARGETDURATION:{target_duration}",
+            "#EXT-X-MEDIA-SEQUENCE:0",
+            f'#EXT-X-MAP:URI="{self._init_uri}"',
+        ]
+        for segment in segments:
+            if include_program_date_time:
+                lines.append(f"#EXT-X-PROGRAM-DATE-TIME:{_program_date_time(segment.start_ms)}")
+            seconds, milliseconds = divmod(segment.duration_ms, 1000)
+            lines.append(f"#EXTINF:{seconds}.{milliseconds:03d},")
+            lines.append(_require_uri(self._uri_encoder(segment.start_ms), "segment uri"))
+        lines.append("#EXT-X-ENDLIST")
+        return "\n".join(lines) + "\n"

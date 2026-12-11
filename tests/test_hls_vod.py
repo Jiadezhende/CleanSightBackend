@@ -1,20 +1,16 @@
 """纯 m3u8 构造：同一段模型、独立编码器与两种 PDT 模式。"""
 import pytest
 
-from app.storage.hls import SegmentMeta, Track
-from app.storage.hls._m3u8 import render
-from app.types.run import RunIdentity
-
-RUN = RunIdentity(1, 2, 3)
+from app.storage.hls import SegmentMeta
+from app.storage.hls._m3u8 import PlaylistRenderer
 
 
 def build(segments, *, init_uri="/data/raw_init.mp4", segment_uri=None, pdt=False):
-    return render(
-        RUN, Track.RAW, segments,
-        init_uri_encoder=lambda run, track: init_uri,
-        segment_uri_encoder=segment_uri or (lambda run, track, start: f"/data/raw_segment_{start}.mp4"),
-        include_program_date_time=pdt,
+    renderer = PlaylistRenderer(
+        init_uri=init_uri,
+        uri_encoder=segment_uri or (lambda start: f"/data/raw_segment_{start}.mp4"),
     )
+    return renderer.render(segments, include_program_date_time=pdt)
 
 
 def test_absolute_path_form():
@@ -35,26 +31,22 @@ def test_pdt_is_explicit_for_all_selected_segments():
     assert "#EXT-X-PROGRAM-DATE-TIME" not in build(segments)
 
 
-def test_callbacks_get_distinct_resource_shapes_and_preserve_order():
+def test_renderer_can_render_independent_segment_sets():
     calls = []
-    def init(run, track):
-        calls.append((run, track))
-        return "init"
-    def segment(run, track, start):
-        calls.append((run, track, start))
-        return str(start)
-    render(RUN, Track.PROCESSED, [SegmentMeta(10, 1), SegmentMeta(0, 1)],
-           init_uri_encoder=init, segment_uri_encoder=segment, include_program_date_time=False)
-    assert calls == [(RUN, Track.PROCESSED), (RUN, Track.PROCESSED, 10), (RUN, Track.PROCESSED, 0)]
 
+    def segment(start):
+        calls.append(start)
+        return f"segment_{start}"
 
-@pytest.mark.parametrize("missing", ["init_uri_encoder", "segment_uri_encoder"])
-def test_encoders_are_required(missing):
-    kwargs = dict(init_uri_encoder=lambda *a: "init", segment_uri_encoder=lambda *a: "segment",
-                  include_program_date_time=False)
-    del kwargs[missing]
-    with pytest.raises(TypeError):
-        render(RUN, Track.RAW, [SegmentMeta(0, 1000)], **kwargs)
+    renderer = PlaylistRenderer(init_uri="init", uri_encoder=segment)
+    first = renderer.render([SegmentMeta(0, 1000)], include_program_date_time=True)
+    second = renderer.render([SegmentMeta(2000, 3000)], include_program_date_time=False)
+    assert calls == [0, 2000]
+    assert "segment_0\n" in first
+    assert "segment_0\n" not in second
+    assert "segment_2000\n" in second
+    assert "#EXT-X-TARGETDURATION:3" in second
+    assert "#EXT-X-PROGRAM-DATE-TIME" not in second
 
 
 def test_empty_segments_raise():
