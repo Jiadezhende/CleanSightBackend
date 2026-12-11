@@ -301,7 +301,7 @@ def _list_storage_tasks(
     needle = (q or "").strip()
 
     items: List[LabTaskItem] = []
-    for task_id in step_tasks.list_task_ids():  # 已跳过 .lab_exports 等非数字目录
+    for task_id in step_tasks.list_task_ids():  # 已跳过 .exports 等非数字目录
         if needle and needle not in str(task_id):
             continue
         raw_runs = _list_raw_runs(task_id)

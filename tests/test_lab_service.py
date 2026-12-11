@@ -76,7 +76,7 @@ def fakes(monkeypatch, tmp_path):
     FakeLS.instances, FakeLS.results_by_name = [], {}
     monkeypatch.setattr(lab_service, "build_clip", FakeBuild())
     monkeypatch.setattr(lab_service, "LabelStudioClient", FakeLS)
-    monkeypatch.setattr(settings, "lab_export_temp_dir", str(tmp_path / "exports"))
+    monkeypatch.setattr(settings, "export_temp_dir", str(tmp_path / "exports"))
     return tmp_path
 
 
@@ -297,7 +297,7 @@ class TestExportStep:
         return seen
 
     def test_allocates_under_settings_temp_dir_and_returns_lease(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(settings, "lab_export_temp_dir", str(tmp_path / "exp"))
+        monkeypatch.setattr(settings, "export_temp_dir", str(tmp_path / "exp"))
         seen = self._patch_export(monkeypatch)
         run = make_run(1, 1)
 
@@ -310,17 +310,17 @@ class TestExportStep:
             download.job.close()
 
     def test_empty_temp_dir_setting_means_default_root(self, tmp_storage, monkeypatch):
-        monkeypatch.setattr(settings, "lab_export_temp_dir", "")
+        monkeypatch.setattr(settings, "export_temp_dir", "")
         self._patch_export(monkeypatch)
 
         download = lab_service.export_step(make_run(1, 1), Track.RAW)
         try:
-            assert download.output_path.parent.parent == settings.storage_base_dir / ".lab_exports"
+            assert download.output_path.parent.parent == settings.storage_base_dir / ".exports"
         finally:
             download.job.close()
 
     def test_failure_releases_lease_without_removing_files(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(settings, "lab_export_temp_dir", str(tmp_path / "exp"))
+        monkeypatch.setattr(settings, "export_temp_dir", str(tmp_path / "exp"))
         seen = self._patch_export(monkeypatch, error=StepExportError("failed"))
 
         with pytest.raises(StepExportError):
@@ -330,7 +330,7 @@ class TestExportStep:
             assert exports.try_lock(stream)
 
     def test_two_exports_do_not_collide(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(settings, "lab_export_temp_dir", str(tmp_path / "exp"))
+        monkeypatch.setattr(settings, "export_temp_dir", str(tmp_path / "exp"))
         self._patch_export(monkeypatch)
 
         first = lab_service.export_step(make_run(1, 1), Track.RAW)
@@ -343,7 +343,7 @@ class TestExportStep:
 
     def test_no_segments_propagates_and_releases_lease(self, tmp_path, monkeypatch):
         # 真 export_track 链路：无段时在调 ffmpeg 之前就抛，任务锁也要释放
-        monkeypatch.setattr(settings, "lab_export_temp_dir", str(tmp_path / "exp"))
+        monkeypatch.setattr(settings, "export_temp_dir", str(tmp_path / "exp"))
         with pytest.raises(StepExportNoSegments):
             lab_service.export_step(make_run(1, 1), Track.RAW)
         (job_dir,) = (tmp_path / "exp").iterdir()

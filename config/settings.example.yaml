@@ -23,6 +23,8 @@ mediamtx_rtcp_port: 8003
 cuda_device: "0"
 model_path: "./app/data"
 storage_dir: "./database"
+# 通用导出临时目录；省略时使用 storage_dir 下的 .exports。
+# export_temp_dir: ""
 
 # 可选：访问控制。空白名单不限制来源，HTTP 与 RTSP 共用。
 # gateway_allowed_ips: "10.0.0.1,10.0.0.2"

@@ -65,10 +65,12 @@ def test_process_exit_releases_lock_for_cleanup(tmp_path):
     assert worker(tmp_path)._scan_exports() == 1
 
 
-def test_custom_root_and_legacy_layout(tmp_path, monkeypatch):
+@pytest.mark.parametrize("root_name", [None, "custom", ".lab_exports"])
+def test_export_root_and_legacy_layout(tmp_path, monkeypatch, root_name):
     from app.settings import settings
-    custom = tmp_path / "custom"
-    monkeypatch.setattr(settings, "lab_export_temp_dir", str(custom))
+    custom = tmp_path / (root_name or ".exports")
+    monkeypatch.setattr(settings, "storage_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "export_temp_dir", str(custom) if root_name else "")
     with exports.allocate() as job:
         assert job.path.parent == custom
     age(job.path / ".lease")

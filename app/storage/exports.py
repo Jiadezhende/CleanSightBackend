@@ -19,8 +19,8 @@ logger = logging.getLogger(__name__)
 def root_path() -> Path:
     from app.settings import settings
 
-    return (Path(settings.lab_export_temp_dir) if settings.lab_export_temp_dir
-            else settings.storage_base_dir / ".lab_exports")
+    return (Path(settings.export_temp_dir) if settings.export_temp_dir
+            else settings.storage_base_dir / ".exports")
 
 
 def is_link(path: Path) -> bool:

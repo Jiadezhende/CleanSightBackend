@@ -60,7 +60,7 @@
 | HTTP 反扫描 | `gateway_scan_threshold: 10`、`gateway_scan_window: 300` | 调整 404／405 探测容忍度，不作用于 RTSP |
 | 媒体 URL | `media_token_secret: ""`、`media_token_ttl: 1800` | 空密钥在进程内随机生成；TTL 单位秒 |
 | Label Studio | `label_studio_url: ""`、`label_studio_token: ""`、`label_studio_default_project_id: 0` | 使用送标功能时配置；URL 和默认项目也可通过页面保存，页面保存值优先，token 不经页面流转 |
-| Lab 临时目录 | `lab_export_temp_dir: ""` | 空值使用存储目录下的 `.lab_exports`，需独立磁盘时覆盖 |
+| 导出临时目录 | `export_temp_dir: ""` | 空值使用存储目录下的 `.exports`，需独立磁盘时覆盖；环境变量为 `CLEANSIGHT_EXPORT_TEMP_DIR` |
 
 高级字段类型按值的形式识别：带引号或路径／名称为 str，true／false 为 bool，无小数的数字为 int；ca_ready_seconds、rtsp_read_timeout_s 为 float。环境变量统一由字段名转大写并加前缀，例如 rtsp_read_timeout_s → CLEANSIGHT_RTSP_READ_TIMEOUT_S。
 

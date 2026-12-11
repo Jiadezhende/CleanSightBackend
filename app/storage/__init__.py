@@ -13,7 +13,7 @@ storage —— 数据层：内存数据模型与 `{storage_root}/` 下盘上数�
       inference/  detections.jsonl / temporal.jsonl / label_probs.npz
 
 run 目录只由 `runs.allocate` 建，写者只建域这一级。存储根下除数字命名的 task 目录外只有
-`.trash/`（`utils.fs.remove` 的回收区）与 `.lab_exports/`。域名过 `utils.root.DOMAINS` 白名单，笔误当场 `ValueError`。
+`.trash/`（`utils.fs.remove` 的回收区）与 `.exports/`。域名过 `utils.root.DOMAINS` 白名单，笔误当场 `ValueError`。
 
 ## 对外：一域一个 import 名，模块函数，不出句柄
 

@@ -7,7 +7,7 @@
   删除走 `app.storage.utils.fs.remove`（先 rename 进回收区，原子）
 - 顺手清空被全部 step 抽走后留下的空 task_id 目录（只认数字目录名）
 
-导出扫描独立运行：按任务 lease 时间戳与文件锁回收 .lab_exports，默认每分钟扫描。
+导出扫描独立运行：按任务 lease 时间戳与文件锁回收 .exports，默认每分钟扫描。
 判据为什么是 step 目录自身的 mtime，见 `_scan_and_clean` 的 docstring。
 """
 
@@ -172,7 +172,7 @@ class CleanupWorker:
                 logger.info("[CleanupWorker] Deleted step dir: %s", step_dir)
 
         # 顺手清理被掏空的 task_id 父目录（仅删空目录，rmdir 对非空目录会安全失败）。
-        # 只认数字目录名：`.trash/`、`.lab_exports/` 空着也不归这里删
+        # 只认数字目录名：`.trash/`、`.exports/` 空着也不归这里删
         empty_tasks = 0
         for task_dir in self._iterdir(self.db_dir):
             if not task_dir.is_dir() or not task_dir.name.isdigit():
@@ -200,7 +200,7 @@ class CleanupWorker:
     def _iter_step_dirs(self):
         """`{db_dir}/{task_id}/{step_id}/` 全体，**两级都只认十进制数字目录名**。
 
-        数字过滤使 `.lab_exports/`（导出任务，独立扫描）与 `.trash/`（回收区）不进入
+        数字过滤使 `.exports/`（导出任务，独立扫描）与 `.trash/`（回收区）不进入
         step 扫描。判据只看目录 mtime，不由这里显式挡，一个 15 天没动过的
         导出临时目录就会被当成过期 step 删掉。
 

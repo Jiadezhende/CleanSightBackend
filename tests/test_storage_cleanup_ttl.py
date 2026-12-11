@@ -95,23 +95,23 @@ def test_allocating_a_new_run_renews_the_step(tmp_storage):
 # --- 4. 非 task 目录不进扫描范围，也不被当成空 task 目录删 ---
 
 def test_non_numeric_dirs_are_not_touched(tmp_path):
-    exports = tmp_path / ".lab_exports" / "clip_1"
+    exports = tmp_path / ".exports" / "clip_1"
     exports.mkdir(parents=True)
     (exports / "clip.mp4").write_bytes(b"fake")
     _age(exports, _RETENTION_DAYS + 10)
-    _age(tmp_path / ".lab_exports", _RETENTION_DAYS + 10)
+    _age(tmp_path / ".exports", _RETENTION_DAYS + 10)
 
     assert _worker(tmp_path)._scan_and_clean() == 0
     assert exports.exists()
 
 
 def test_empty_non_numeric_dirs_are_not_rmdired(tmp_path):
-    (tmp_path / ".lab_exports").mkdir()
+    (tmp_path / ".exports").mkdir()
     (tmp_path / "3").mkdir()
 
     _worker(tmp_path)._scan_and_clean()
 
-    assert (tmp_path / ".lab_exports").is_dir()
+    assert (tmp_path / ".exports").is_dir()
     assert not (tmp_path / "3").exists()
 
 

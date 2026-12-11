@@ -144,8 +144,8 @@ async def test_storage_mode_lists_tasks_with_raw_segments(monkeypatch, tmp_stora
     (tmp_storage / "101" / "3" / "hls").mkdir(parents=True)
     # task 202: 只有 processed 段，没有 raw → 不应入选
     seed_hls_segments(202, 1, [1_700_000_000_000], track=Track.PROCESSED)
-    # 非数字目录（.lab_exports、config 文件）应被跳过
-    (tmp_storage / ".lab_exports").mkdir()
+    # 非数字目录（.exports、config 文件）应被跳过
+    (tmp_storage / ".exports").mkdir()
     (tmp_storage / "lab_runtime_config.json").write_text("{}")
 
     transport = ASGITransport(app=app, client=("127.0.0.1", 9999))

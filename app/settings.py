@@ -139,11 +139,13 @@ class Settings(BaseSettings):
     media_token_secret: str = ""             # 媒体 URL HMAC 签名密钥（空则启动时生成随机临时密钥）
     media_token_ttl: int = 1800               # 媒体 token 有效期（秒）
 
-    # Lab / Label Studio 视频段导出
+    # 通用导出任务目录。env: CLEANSIGHT_EXPORT_TEMP_DIR
+    export_temp_dir: str = ""                 # 空则用 {storage_base_dir}/.exports
+
+    # Label Studio 送标集成
     label_studio_url: str = ""                # LS 服务器 base URL，如 http://10.176.122.22:8080
     label_studio_token: str = ""              # LS Legacy Token（Authorization: Token <...>）
     label_studio_default_project_id: int = 0  # 默认 project_id；0 表示未配置（请求需显式传 project_id）
-    lab_export_temp_dir: str = ""             # 临时输出目录；空则用 {storage_base_dir}/.lab_exports
 
     @property
     def inference_fps(self) -> float:
