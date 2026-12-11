@@ -25,7 +25,7 @@ from app.types.run import RunIdentity
 from app.settings import settings
 from app.storage import hls
 from app.storage.hls import (
-    _decode, _encode, _fmp4, _frame_timestamps, _layout, _segment_index, _read, _timeline,
+    _decode, _fmp4, _frame_timestamps, _layout, _segment_index, _read, _timeline, _write,
 )
 
 
@@ -111,10 +111,7 @@ def _seed(items, track=Track.RAW, **kwargs):
 # ---------------------------------------------------------------------------
 
 
-class TestLayout:
-    def test_segment_name(self):
-        assert _layout.segment_name(Track.PROCESSED, 1_700_000_123) == "processed_segment_1700000123.mp4"
-
+class TestSegmentKey:
     @pytest.mark.parametrize(
         "ts, expected",
         [
@@ -124,16 +121,21 @@ class TestLayout:
             (1_700_000_000.123, 1_700_000_000_122),
         ],
     )
-    def test_ts_to_ms_floors_not_rounds(self, ts, expected):
-        assert _layout.ts_to_ms(ts) == expected
+    def test_segment_start_ms_floors_not_rounds(self, ts, expected):
+        assert _write._segment_start_ms(ts) == expected
 
     @pytest.mark.parametrize("ts", [0.29, 0.57, 1.1, 1_700_000_000.123, 1_727_000_000.456789])
-    def test_ts_to_ms_never_exceeds_the_exact_ts(self, ts):
+    def test_segment_start_ms_never_exceeds_the_exact_ts(self, ts):
         from fractions import Fraction
 
-        ms = _layout.ts_to_ms(ts)
+        ms = _write._segment_start_ms(ts)
         assert Fraction(ms, 1000) <= Fraction(ts) < Fraction(ms + 1, 1000)
         assert ms <= ts * 1000
+
+
+class TestLayout:
+    def test_segment_name(self):
+        assert _layout.segment_name(Track.PROCESSED, 1_700_000_123) == "processed_segment_1700000123.mp4"
 
     def test_all_paths_land_in_hls_subdir(self, tmp_storage):
         expected = _hls_dir(tmp_storage)
@@ -490,7 +492,7 @@ class TestTfdtPatch:
 
 class TestEffectiveFps:
     def test_reads_rate_from_timestamps(self):
-        assert _encode.timing(_frames(15, fps=15.0)).fps == pytest.approx(15.0)
+        assert _fmp4.timing(_frames(15, fps=15.0)).fps == pytest.approx(15.0)
 
     @pytest.mark.parametrize(
         "frames",
@@ -503,11 +505,11 @@ class TestEffectiveFps:
         ],
     )
     def test_degenerate_segments_fall_back(self, frames):
-        assert _encode.timing(frames).fps == 15.0
+        assert _fmp4.timing(frames).fps == 15.0
 
     def test_duration_is_frames_over_fps_not_ts_span(self):
         frames = _frames(15, fps=15.0)
-        fps, duration_ms = _encode.timing(frames)
+        fps, duration_ms = _fmp4.timing(frames)
         span = frames[-1].timestamp - frames[0].timestamp
         assert duration_ms == round((span + 1 / 15) * 1000)
 
@@ -561,7 +563,7 @@ class TestInsertSegment:
         expected_offset_ms = 0
         for i in range(20):
             frames = _frames(7, start=1700 + i, fps=29.97)
-            timing = _encode.timing(frames)
+            timing = _fmp4.timing(frames)
             meta = hls.insert_segment(RUN, Track.RAW, frames)
             assert meta.duration_ms == timing.duration_ms == 234
             assert _read_tfdt(_layout.segment_path(RUN, Track.RAW, meta.start_ms)) == expected_offset_ms * 90
@@ -724,7 +726,7 @@ class TestSegmentLevelTrim:
 
 class TestFrameLevelTrim:
     def _start_ms(self, seg_index: int) -> int:
-        return _layout.ts_to_ms(_dec_ts(seg_index * _DEC_PER_SEG))
+        return _write._segment_start_ms(_dec_ts(seg_index * _DEC_PER_SEG))
 
     def _seg_out(self, seg_index: int, **kwargs):
         frames = _decode._read_segment(

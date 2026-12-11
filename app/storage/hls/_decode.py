@@ -1,4 +1,4 @@
-"""段 fMP4 → 内存 `Frame` —— `_encode` 的读向对称件。
+"""段 fMP4 → 内存 `Frame` —— `_fmp4` 的读向对称件。
 
     meta = hls.query_track(run, hls.Track.RAW)                  # 交 run，拿轨道快照
     list(hls.iter_frames(run, width=W, height=H))       # 按墙钟区间流式取帧
@@ -37,14 +37,14 @@ from __future__ import annotations
 import subprocess
 import tempfile
 import threading
-from typing import Iterator, List, Optional
+from typing import Iterator, List, Optional, Sequence
 
 import numpy as np
 
 from app.types.frame import Frame
 from app.types.run import RunIdentity
 
-from .types import Track
+from .types import SegmentMeta, Track
 
 from . import _frame_timestamps, _layout, _read
 
@@ -262,6 +262,36 @@ def _read_segment(
     return _run_ffmpeg(run, track, start_ms, timestamps, k_start, k_end, width, height)
 
 
+def _select_segments(
+    rows: Sequence[SegmentMeta],
+    *,
+    start_ts: Optional[float] = None,
+    end_ts: Optional[float] = None,
+) -> List[SegmentMeta]:
+    """按墙钟闭区间做段级裁剪；判据是段起始 ts，保持段索引顺序。仅用于解码；输入墙钟单调。
+
+    `None` 表示该侧不设限。起点落在段中部时保留包含它的那一段；终点按段起始筛选。
+    """
+    if not rows:
+        return []
+
+    lo = 0
+    if start_ts is not None:
+        key = start_ts * 1000
+        containing = [index for index, row in enumerate(rows) if row.start_ms <= key]
+        lo = containing[-1] if containing else 0
+
+    hi = len(rows) - 1
+    if end_ts is not None:
+        key = end_ts * 1000
+        containing = [index for index, row in enumerate(rows) if row.start_ms <= key]
+        hi = containing[-1] if containing else -1
+
+    if lo > hi:
+        return []
+    return list(rows[lo : hi + 1])
+
+
 def iter_frames(
     run: RunIdentity,
     *,
@@ -274,14 +304,14 @@ def iter_frames(
 
     **无 `track` 参数，恒为 raw。** 内存占用 O(1 帧)：每段起一次 ffmpeg、边解边出。
 
-    两级裁剪 = 轨道快照的段级区间（`_read.select_segments`）+ `_read_segment`（帧级）。
+    两级裁剪 = 轨道快照的段级区间（`_select_segments`）+ `_read_segment`（帧级）。
     `None` 表示该侧不设限，两级都原样收——**不能拿段起始数组的首尾当时间轴首尾**，那是段
     **起始** ts，末段的段首之后还有整整一段的帧。
 
     Raises: 同 `_read_segment`（首次迭代时才发生，本函数是生成器）。
     """
     snapshot = _read.query_track(run, _RAW_TRACK)
-    for row in _read.select_segments(snapshot.segments, start_ts=start_ts, end_ts=end_ts):
+    for row in _select_segments(snapshot.segments, start_ts=start_ts, end_ts=end_ts):
         yield from _read_segment(
             run, _RAW_TRACK, row.start_ms,
             width=width, height=height, start_ts=start_ts, end_ts=end_ts,

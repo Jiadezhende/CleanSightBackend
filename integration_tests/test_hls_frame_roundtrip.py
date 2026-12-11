@@ -222,7 +222,7 @@ def build_checks(task_id: int) -> List[Tuple[str, Callable[[], str]]]:
         「这条路不通」必须与「这段没数据」分得开，故是 ValueError 而非空迭代器。"""
         try:
             _decode._read_segment(
-                run, Track.PROCESSED, _layout.ts_to_ms(ts_of(0)), width=W, height=H,
+                run, Track.PROCESSED, 0, width=W, height=H,
             )
         except ValueError:
             return "processed 轨直接 ValueError，不静默返回空"

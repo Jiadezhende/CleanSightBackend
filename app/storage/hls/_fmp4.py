@@ -23,7 +23,7 @@ import struct
 import subprocess
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterator, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Iterator, NamedTuple, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
     from app.types.frame import Frame
@@ -56,6 +56,30 @@ _LOG_NAME = "ffmpeg.log"
 _BOX_CONTAINERS = frozenset({b"moov", b"trak", b"mdia", b"moof", b"traf", b"mvex"})
 
 
+_EFF_FPS_MIN = 1.0
+_EFF_FPS_MAX = 60.0
+_DEGENERATE_FALLBACK_FPS = 15.0
+
+
+class Timing(NamedTuple):
+    fps: float
+    duration_ms: int
+
+
+def timing(frames: Sequence[Frame]) -> Timing:
+    """反推 (N-1)/跨度；无法估计时使用 15 fps。时长 N/fps 只舍入一次。"""
+    if not frames:
+        raise ValueError("frames must not be empty")
+    fps = _DEGENERATE_FALLBACK_FPS
+    if len(frames) > 1:
+        span = frames[-1].timestamp - frames[0].timestamp
+        if span > 0:
+            candidate = (len(frames) - 1) / span
+            if _EFF_FPS_MIN <= candidate <= _EFF_FPS_MAX:
+                fps = candidate
+    return Timing(fps, round(len(frames) * 1000 / fps))
+
+
 def milliseconds_to_ticks(milliseconds: int) -> int:
     """已发布媒体轴 ms → tfdt tick；固定时间基下每 ms 为 90 tick。"""
     return milliseconds * (TIMESCALE // 1000)
@@ -67,7 +91,7 @@ def milliseconds_to_ticks(milliseconds: int) -> int:
 def encode(stage: Path, frames: Sequence["Frame"], fps: float) -> Tuple[Path, Path]:
     """帧序列经 stdin 以 rawvideo（bgr24）灌给 ffmpeg，一次编码成 fMP4，返回 `(fragment, init)`。
 
-    `fps` 必须是 `_encode.timing(frames).fps` 的返回值——它同时是 EXTINF 的来源。
+    `fps` 必须是 `timing(frames).fps` 的返回值——它同时是 EXTINF 的来源。
 
     两条 ffmpeg 写法上的硬约束，改了会静默或跨平台炸（背景见 `docs/kb/DESIGN_HLS_TIMELINE.md`）：
 

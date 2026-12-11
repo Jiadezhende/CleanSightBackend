@@ -125,9 +125,6 @@ class FakeHls:
         self.calls = []
         self.runs = []
 
-    def ts_to_ms(self, ts):             # `_SegmentJob.label` 用得到
-        return int(ts * 1000)
-
     def insert_segment(self, run, track, frames):
         self.calls.append(("insert", run.task_id, run.step_id, track, len(frames)))
         self.runs.append(run)
@@ -221,7 +218,7 @@ class TestRunIsolation:
         assert svc.submit_segment(cq, Track.RAW, _frames()) is True
 
         assert fake_hls.runs == [cq.run]
-        assert svc._hls_queue.labels == ["seg:1/2/5/raw@1700000"]
+        assert svc._hls_queue.labels == ["seg:1/2/5/raw@ts_s=1700.0"]
 
     def test_late_segment_of_the_old_generation_lands_in_its_own_run(self, fake_hls):
         """同 step 重启后，旧一代迟到的段写进旧 run（补全旧录像结尾），不丢、不写进新 run。"""
@@ -502,7 +499,7 @@ class TestCollectLock:
         sweeper.join(timeout=5.0)
         teardown.join(timeout=5.0)
 
-        assert q.labels == ["seg:1/2/1/raw@1700000", "seg:1/2/1/raw@1710000"]
+        assert q.labels == ["seg:1/2/1/raw@ts_s=1700.0", "seg:1/2/1/raw@ts_s=1710.0"]
 
 
 # ---------------------------------------------------------------------------

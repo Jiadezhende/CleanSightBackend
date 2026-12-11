@@ -28,6 +28,9 @@ class Track(str, Enum):
     PROCESSED = "processed"
 
 
+TRACKS: tuple[Track, ...] = tuple(Track)
+
+
 @dataclass(frozen=True)
 class SegmentMeta:
     """一个已发布段：段首帧采集墙钟（epoch ms）+ 索引登记的媒体时长（ms）。

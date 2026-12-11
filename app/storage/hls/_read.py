@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import List, Optional, Sequence
 
 from app.types.run import RunIdentity
 
@@ -122,33 +121,3 @@ def query_init(run: RunIdentity, track: Track) -> Path:
             "available yet."
         )
     return path
-
-
-def select_segments(
-    rows: Sequence[SegmentMeta],
-    *,
-    start_ts: Optional[float] = None,
-    end_ts: Optional[float] = None,
-) -> List[SegmentMeta]:
-    """按墙钟闭区间做段级裁剪；判据是段起始 ts，保持段索引顺序。包内解码用。
-
-    `None` 表示该侧不设限。起点落在段中部时保留包含它的那一段；终点按段起始筛选。
-    """
-    if not rows:
-        return []
-
-    lo = 0
-    if start_ts is not None:
-        key = start_ts * 1000
-        containing = [index for index, row in enumerate(rows) if row.start_ms <= key]
-        lo = containing[-1] if containing else 0
-
-    hi = len(rows) - 1
-    if end_ts is not None:
-        key = end_ts * 1000
-        containing = [index for index, row in enumerate(rows) if row.start_ms <= key]
-        hi = containing[-1] if containing else -1
-
-    if lo > hi:
-        return []
-    return list(rows[lo : hi + 1])

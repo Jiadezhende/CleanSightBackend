@@ -41,7 +41,7 @@ BUDGET = {
     # 由 test_layer_package_modules_are_all_budgeted 强制。
     #
     # 重域用子包（`hls/`）时，它的 `__init__` 是 **facade 不是标记型**：re-export 会连带
-    # 加载 `_encode` 之类的实现模块，所以那些模块的模块级必须保持 stdlib-only（cv2 走函数
+    # 加载 `_fmp4` 之类的实现模块，所以那些模块的模块级必须保持 stdlib-only（cv2 走函数
     # 体内 import），`app.storage.hls` 这条才能维持「重依赖集合为空」。
     #
     # ⚠ **子包成员条目实际量的是整个 facade，不是它自己**：import 任何
@@ -72,10 +72,9 @@ BUDGET = {
     "app.storage.inference._alarm":     (set(), 0.40),   # stdlib + app.types.alarm
     # hls 是子包，facade `__init__` 会连带加载下面每个实现模块 —— 所以 `app.storage.hls`
     # 这条盯的是**整个域**的模块级依赖。写侧编码走 ffmpeg 子进程（`_fmp4.encode`），不用 cv2；
-    # 谁把 cv2 塞回模块级，这条会连同 `app.storage.hls._encode` 一起红。
+    # 谁把 cv2 塞回模块级，这条会连同 `app.storage.hls._fmp4` 一起红。
     "app.storage.exports": (set(), 0.40),
     "app.storage.hls":          (set(), 0.40),   # 域货币 Frame → app.types（numpy）
-    "app.storage.hls._encode":  (set(), 0.40),   # 同上
     # 解码侧：货币是 Frame + sidecar 的 float64 数组，故吃 app.types + numpy。ffmpeg 是
     # **运行时**依赖（D5），import 时不该出现任何重依赖 —— 尤其不该有 cv2：解码走 ffmpeg
     # 管道，一旦有人图省事换成 cv2.VideoCapture，这条会连同 `app.storage.hls` 一起红。
@@ -171,7 +170,7 @@ BUDGET = {
     "app.daemons.health_monitor":          (set(), 0.20),
     "app.daemons.health_monitor.instance": (set(), 0.20),
     # recording 登记两条：包名那条是门面型（浅，基本只有 docstring），真正的守门人是
-    # `service` —— 它 import `app.storage.hls`，cv2 一旦从 `_encode` 的函数体挪到模块级，
+    # `service` —— 它 import `app.storage.hls`，cv2 一旦从 `_fmp4` 的函数体挪到模块级，
     # 这条会先红。
     "app.services.recording":         (set(), 1.0),
     "app.services.recording.service": (set(), 1.0),

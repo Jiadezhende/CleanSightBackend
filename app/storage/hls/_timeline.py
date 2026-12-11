@@ -180,38 +180,24 @@ def build_timeline(meta: TrackMeta) -> MediaTimeline:
 GAP_THRESHOLD_MS = 500
 
 
-def _wall_gap(cur: PlacedSegment, nxt: PlacedSegment) -> int:
-    return nxt.wall_start_ms - cur.wall_end_ms
+def _gaps(segments: Sequence[SegmentMeta]) -> Iterator[Tuple[int, int]]:
+    """真实断流的前段下标与缺口毫秒；累计和导出共享计算及阈值。"""
+    for index, (cur, nxt) in enumerate(zip(segments, segments[1:])):
+        gap_ms = nxt.start_ms - (cur.start_ms + cur.duration_ms)
+        if gap_ms > GAP_THRESHOLD_MS:
+            yield index, gap_ms
 
 
 def gap_total_ms(segments: Sequence[SegmentMeta]) -> int:
-    """按相邻段墙钟缺口累计的断流时长；空轨 / 单段为 0。
-
-    判据：`下一段起点 − (本段起点 + EXTINF) > GAP_THRESHOLD_MS`。**别用「墙钟跨度 −
-    Σ EXTINF」去凑**：回放录像范围取 raw、Σ EXTINF 属于所选轨，差值可能混着两轨
-    起止不对齐。
-    """
-    total = 0
-    for cur, nxt in zip(segments, segments[1:]):
-        gap_ms = nxt.start_ms - (cur.start_ms + cur.duration_ms)
-        if gap_ms > GAP_THRESHOLD_MS:
-            total += gap_ms
-    return total
-
-
-def _wall_gaps(
-    placed: Sequence[PlacedSegment],
-) -> Iterator[Tuple[PlacedSegment, PlacedSegment, int]]:
-    """每对相邻段的墙钟空隙，不带阈值；空隙可正可负（帧间隔抖动）。"""
-    for cur, nxt in zip(placed, placed[1:]):
-        yield cur, nxt, _wall_gap(cur, nxt)
+    """累计相邻段间超过阈值的墙钟缺口，不用墙钟跨度减媒体总长。"""
+    return sum(gap_ms for _, gap_ms in _gaps(segments))
 
 
 def first_gap(
     timeline: MediaTimeline,
 ) -> Optional[Tuple[PlacedSegment, PlacedSegment, int]]:
     """第一处真实录制停顿 `(前段, 后段, 空洞 ms)`；没有则 None。内部导出检查用。"""
-    for cur, nxt, gap_ms in _wall_gaps(timeline.placed):
-        if gap_ms > GAP_THRESHOLD_MS:
-            return cur, nxt, gap_ms
+    segments = [placed.segment for placed in timeline.placed]
+    for index, gap_ms in _gaps(segments):
+        return timeline.placed[index], timeline.placed[index + 1], gap_ms
     return None

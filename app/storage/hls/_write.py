@@ -7,15 +7,17 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import shutil
+from fractions import Fraction
 from typing import Sequence
 
 from app.storage.utils import fs as _fs
 from app.types.frame import Frame
 from app.types.run import RunIdentity
 
-from . import _encode, _fmp4, _frame_timestamps, _layout, _segment_index
+from . import _fmp4, _frame_timestamps, _layout, _segment_index
 from .types import Track, SegmentMeta
 
 logger = logging.getLogger(__name__)
@@ -23,6 +25,14 @@ logger = logging.getLogger(__name__)
 
 class SegmentExists(Exception):
     """同一 `(run, track, start_ms)` 的段已存在；拒绝覆盖。"""
+
+
+def _segment_start_ms(timestamp: float) -> int:
+    """首帧墙钟秒 → 段键毫秒；按 float 精确值向下取整，段键不得晚于首帧。
+
+    不能用 int(timestamp * 1000)：浮点乘法可能先向上舍入，破坏解帧粗选的定位约束。
+    """
+    return math.floor(Fraction(timestamp) * 1000)
 
 
 def insert_segment(
@@ -62,7 +72,7 @@ def insert_segment(
         raise ValueError(f"frames 为空，无法生成段: {run} track={track.value}")
 
     start_ts = frames[0].timestamp
-    start_ms = _layout.ts_to_ms(start_ts)
+    start_ms = _segment_start_ms(start_ts)
     segment_name = _layout.segment_name(track, start_ms)
     index = _layout.segment_index_path(run, track)
     segments = _segment_index.read(index)
@@ -76,7 +86,7 @@ def insert_segment(
         )
 
     # 编码帧率与媒体时长同源：fps 传给 ffmpeg；duration_ms 同时用于索引、VOD 和 tfdt 累计。
-    fps, duration_ms = _encode.timing(frames)
+    fps, duration_ms = _fmp4.timing(frames)
     # 只创建 HLS 域这一级；run 被回收后不得重建父目录。
     _fs.ensure_dir(_layout.domain_dir(run))
     segment_target = _layout.segment_path(run, track, start_ms)

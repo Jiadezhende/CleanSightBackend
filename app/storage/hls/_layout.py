@@ -4,23 +4,16 @@ from __future__ import annotations
 from pathlib import Path
 
 from app.storage.utils import root as _root
-from app.types.media import wall_ms
 from app.types.run import RunIdentity
 
 from .types import Track
 
 _DOMAIN = "hls"
-TRACKS: tuple[Track, ...] = tuple(Track)
 
 
 def domain_dir(run: RunIdentity) -> Path:
     """定位已有 run 下的 HLS 目录，不创建任何目录。"""
     return _root.domain_dir(run, _DOMAIN)
-
-
-def ts_to_ms(ts: float) -> int:
-    """采集墙钟秒向下取整成段键毫秒。"""
-    return wall_ms(ts)
 
 
 def segment_name(track: Track, start_ms: int) -> str:

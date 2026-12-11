@@ -17,7 +17,6 @@ from ._export import (
     export_clip,
     export_track,
 )
-from ._layout import TRACKS
 from ._read import (
     InitMissing,
     NoSegments,
@@ -31,6 +30,7 @@ from ._read import (
 from ._timeline import EmptyTimelineError, MediaTimeline, build_timeline
 from ._write import SegmentExists, insert_segment
 from .types import (
+    TRACKS,
     ClipExportResult,
     ExportResult,
     MediaRange,
