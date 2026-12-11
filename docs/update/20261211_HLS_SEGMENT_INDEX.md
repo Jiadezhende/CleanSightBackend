@@ -26,7 +26,7 @@ segments.jsonl → TrackMeta.segments → 时间轴 / 解帧 / VOD / 导出
 | 发布 | `_write.insert_segment` | 同轨串行；索引追加仍是发布点；tfdt 为此前段时长总和 × 90 |
 | 读取 | `_read.query_track` | 一次读取返回唯一 `TrackMeta`，保留索引顺序，不扫描媒体目录 |
 | 消费 | `_decode`、`_export` | 直接消费 `SegmentMeta`；VOD 边界把 ms 转成秒 |
-| 迁移 | `scripts/migrate_hls_index.py` | 显式转换一个旧轨清单，保留源文件，不覆盖新索引 |
+| 迁移 | 已于 2026-12-12 移除 | 不再随仓库交付一次性迁移工具 |
 
 ### 精度与错误语义
 
@@ -34,16 +34,9 @@ segments.jsonl → TrackMeta.segments → 时间轴 / 解帧 / VOD / 导出
 
 缺少新索引表示空轨；坏记录、重复段键抛 `SegmentIndexCorrupt`，不能按空轨继续。回放接口仍将它映射为 HTTP 500，并保留现有 `HLS playlist is corrupt` wire 错误文本。段文件交付、init 缺失与导出错误的状态语义未改变。
 
-### 旧录像迁移
+### 旧录像迁移（已撤销工具交付）
 
-运行时只读新索引，不双读或双写。升级前停止该轨录制，对需要保留的旧录像显式执行：
-
-```powershell
-. .\.venv\Scripts\Activate.ps1
-python scripts/migrate_hls_index.py 'E:\path\to\hls\raw_playlist.m3u8'
-```
-
-工具不读取部署配置、不连接数据库、不扫描存储根。它先完整解析指定清单，按原顺序生成同目录 `raw_segments.jsonl`；processed 同理。旧清单及媒体不删除，既有目标拒绝覆盖。旧格式超过三位小数的时长按十进制 half-even 舍入到 ms；正常旧写入本来就是三位小数。未转换的旧媒体不会被新版运行时枚举。
+2026-12-12：按项目约定移除迁移脚本及专属测试，scripts 不保留一次性迁移工具。运行时仍只识别新格式；未转换的旧录像不会自动兼容。本次未操作部署数据。
 
 ## 变更效果
 
